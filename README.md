@@ -361,6 +361,9 @@ out of errors. Tests use simulated providers and real Redis and PostgreSQL.
 
 ### Offline evaluation
 
+With dependencies installed, run `uv run --offline --no-sync python -m app.evals --tier plus --report eval-report.json`. Omit both flags for the default tier and the same output path. The fake provider always uses the first configured tutor candidate. The JSON records local rendering and stream decoding latency, fixture token counts and checks for prompt drift, the original expression and the correct result. A failed check exits nonzero after writing the report.
+
+
 Run `uv run --locked python -m app.evals` from the repo root. CI gates every
 build on the same offline replay. Review rendered prompts in evals/golden.json
 against app/prompts.py, update the simulated stream, expected output and usage

@@ -5,3 +5,4 @@ __pycache__/
 !.env.example
 *.sqlite*
 node_modules/
+/eval-report.json
