@@ -34,3 +34,26 @@ jobs:
           test -n "$digest"
           echo "IMAGE=$digest" | tee -a "$GITHUB_STEP_SUMMARY"
           bash deploy/smoke.sh "$digest"
+          release="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/llm_orchestration"
+          docker tag "$digest" "$release:$GITHUB_SHA"
+          docker push "$release:$GITHUB_SHA"
+          docker pull "$release:$GITHUB_SHA"
+          docker image inspect "$release@${digest#*@}" >/dev/null
+          echo "IMAGE=$release@${digest#*@}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Promote and verify versioned image
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/llm_orchestration"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull "$image:$GITHUB_SHA"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")
+          docker tag "$digest" "$image:$GITHUB_REF_NAME"
+          docker push "$image:$GITHUB_REF_NAME"
+          docker image rm "$image:$GITHUB_REF_NAME" "$image:$GITHUB_SHA"
+          docker pull "$image:$GITHUB_REF_NAME"
+          test "$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_REF_NAME")" = "$digest"
+          echo "IMAGE=$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash deploy/smoke.sh "$image:$GITHUB_REF_NAME"

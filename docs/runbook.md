@@ -13,6 +13,50 @@ dedicated Redis URL and restrict both stores to service clients. Start
 Authorization returns 401 and a synthetic authorized turn returns text
 before admitting traffic. Authorized turns incur spend.
 
+## Logs and model configuration
+
+Uvicorn writes access and error logs to stdout and stderr. Local runs show
+them in the launching terminal. For Docker use the host logging driver or run
+`docker compose -p orchestration -f deploy/compose.yaml logs --since 15m tutor-a tutor-b`.
+Use request IDs to correlate traces. Avoid dumping environment variables,
+authorization headers, scripts or audio into incident reports.
+
+The repository root `models.yaml` ships as `/srv/models.yaml`. Check tutor,
+grading, transcribe and speak routes for model, HTTPS endpoint, key variable
+name, limits and unit prices. Never store key values there. Review provider
+compatibility and billing units before changing a route. Run
+`make release-check`, publish a new image and deploy by digest as below.
+
+## Provider failure
+
+1. Check both replicas, traces, provider status and quota. Distinguish local
+   budget and concurrency rejection from upstream 429. For upstream 401/403
+   verify key access and model permissions. For timeouts or 5xx check DNS,
+   egress and the configured endpoint from the deployment network.
+2. Text streaming makes up to three attempts for transient failures before
+   first output. Never replay partial streams or uncertain paid jobs.
+   Drain affected traffic during sustained failures. Roll back a bad route
+   to the last verified image and reconcile holds as described below.
+3. Confirm recovery with an authorized synthetic turn and verify ledger
+   settlement before restoring traffic. Liveness alone cannot test a key.
+
+## Rotate a provider key
+
+Create a replacement with access to all configured routes. Update
+`OPENAI_API_KEY` in the secret manager and refresh the deployment environment
+without printing it. Keep the old key valid during normal rotation.
+Drain tutor-a at the proxy, wait for active calls to finish, then run
+
+```sh
+docker compose -p orchestration -f deploy/compose.yaml up -d --no-deps --force-recreate --wait tutor-a
+```
+
+Probe port 18080 and run an authorized synthetic turn directly against it.
+Return it to service and repeat for tutor-b on 18081. Revoke the old key
+after verifying both. On failure restore the old secret and recreate the
+affected replica. For suspected exposure revoke immediately, drain traffic
+and use a fresh key for recovery.
+
 ## Diagnose
 
 - Set OTEL_SERVICE_NAME and OTEL_EXPORTER_OTLP_ENDPOINT for OTLP HTTP.
@@ -48,9 +92,12 @@ opening traffic. Keep one host with local file locking until ledger migration.
 
 Every main push runs replay, repository checks, container probes and an
 isolated two-replica smoke test before publishing
-`ghcr.io/binaryisok/llm-orchestration:<full-commit-sha>`. CI pulls the
+`ghcr.io/binaryisok/llm_orchestration:<full-commit-sha>`. CI pulls the
 published image and repeats the deployment smoke by digest. Require the
 eval and test checks in branch protection. Never promote a failed run.
+After green main CI, push a version tag on that commit. Tag CI promotes
+the SHA image, pulls the version tag, checks digest equality and runs the
+same smoke test before GitHub release publication.
 Use `make release-check` locally with Docker Compose v2 or later.
 
 1. Record the current IMAGE digest. Back up the ledger and PostgreSQL as
