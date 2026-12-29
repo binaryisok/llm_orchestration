@@ -2,10 +2,25 @@
 name = "llm-orchestration"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["fastapi","uvicorn","httpx","pydantic","pyyaml"]
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "pydantic",
+    "pyyaml",
+    "psycopg[binary]>=3.3.11",
+    "websockets>=17.4",
+]
 
 [dependency-groups]
-dev = ["pytest","ruff","mypy","types-pyyaml"]
+dev = [
+    "pytest",
+    "ruff",
+    "mypy",
+    "types-pyyaml",
+    "jsonschema>=4.26.0",
+    "types-jsonschema>=4.26.0.20261224",
+]
 
 [tool.mypy]
 strict = true

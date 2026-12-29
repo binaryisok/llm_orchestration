@@ -10,6 +10,6 @@ class Health(BaseModel):
     status: Literal["ok"]
 
 
-@router.get("/health")
+@router.get("/v1/health")
 def health() -> Health:
     return Health(status="ok")

@@ -1,4 +1,11 @@
 # JEE model orchestration
+## M3 scope update
+
+The requested M3 combines the tutor, voice and grading work originally
+sequenced below as M3 through M5. See README for the pinned backend
+revision and private interfaces pending upstream publication. The
+remaining sections record the original plan.
+
 
 Build a Python 3.12 FastAPI process. Keep model calls inside this service.
 At planning time binaryisok/website_backend has no published contracts.

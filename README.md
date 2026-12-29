@@ -8,7 +8,7 @@ See AGENTS.md for the rules agents follow here, and docs/plan.md for the milesto
 
 Use Python 3.12 and uv. Run `make check` to install locked dependencies
 and run lint, formatting, strict type checks and tests. Start locally with
-`uv run uvicorn app.main:app`. GET /health returns `{"status":"ok"}`.
+`uv run uvicorn app.main:app`. GET /v1/health returns `{"status":"ok"}`.
 Run `make smoke` with Docker to build and probe the production image.
 
 Model routes and per-token rates in USD nanodollars live in models.yaml.
@@ -27,3 +27,60 @@ abandoned requests without confirmed usage retain the hold for that UTC day.
 Reconcile against provider records before manually settling pending entries.
 Request IDs cannot be reused. The ledger stores identifiers and counts,
 without prompt or completion text. No public model routes are enabled yet.
+
+## Private M3 integration
+
+The snapshot in app/contracts/openapi.json is from binaryisok/website_backend
+at a9da1aba080e432e8949b57d437400679dc58535. It publishes health, auth and
+worksheet jobs. The backend owns auth and worksheets. We call GET /v1/auth/me
+with the bearer token and use its UUID as the owner. The socket and grading
+interfaces below are provisional. Keep them off public ingress until the
+backend publishes their contracts. No question retrieval endpoint is available.
+
+Run Docker for the integration suite. To run the service with these routes,
+set ENABLE_PRIVATE_ROUTES=1, BACKEND_URL to the trusted backend origin,
+ORCHESTRATION_DSN to a dedicated PostgreSQL database owned by this service,
+and the ledger, budget and provider variables in .env.example. Startup applies
+app/schema.sql and starts a worker. Use a single host, a persistent ledger
+and session-mode PostgreSQL connections. Protect the database and backups as
+student data. Events include transcripts and synthesized audio. Grading rows
+contain scripts and phase outputs. There is no automatic expiry yet.
+
+### Tutor
+
+Connect to /internal/v2/tutor. Send JSON text within five seconds.
+The first frame has type auth, version 2, token (raw bearer token),
+conversation_id and optional integer last_event_id (default 0).
+Expect ready with version and heartbeat_seconds followed by persisted
+events after that cursor. One socket owns each user/conversation pair.
+Retry close 1013 after the previous connection releases its lock.
+Close 1008 covers malformed input, invalid cursors and authentication
+or heartbeat failure. Reply to ping with pong within one interval.
+
+Send type text with text or type voice with audio and include a unique
+client_message_id on either. IDs use the backend idempotency key alphabet.
+Audio is one utterance of up to 60 seconds of base64 mono signed 16-bit
+little-endian PCM at 16 kHz. Output audio is 24 kHz PCM in the same encoding.
+Transcription is followed by text deltas and sequential audio chunks.
+Each event has type, event_id, client_message_id and data. Types are
+transcript, delta, audio, done, error and interrupted. Store the latest
+processed event_id for reconnect. Send interrupt with client_message_id
+to cancel an active turn and discard buffered playback. A disconnected
+unfinished generation ends with interrupted on resume. Resume replays output,
+and each new prompt uses only the current turn. Duplicate submissions return
+duplicate, changed payloads return conflict and overlapping turns return busy.
+These acknowledgements and heartbeats are ephemeral.
+
+### Grading
+
+POST /internal/v1/grading with Authorization bearer, Idempotency-Key and
+a JSON body like `{"script":"Question 1 ... Answer ..."}` (up to 8000 UTF-8
+bytes). The 202 response contains id, kind grading and status. Poll
+GET /internal/v1/grading/{id} with the same account for the verified text
+result. A changed script under the same key returns 409.
+
+Workers lock one row per phase with SKIP LOCKED and atomically checkpoint
+locate, hunt, grade and verify. Connection loss releases the lock. Restart
+resumes from the first missing output. If the ledger already recorded that
+phase without a committed output, the job fails closed for manual billing
+review. Provider and budget failures also end the job as failed.

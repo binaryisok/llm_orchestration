@@ -4,3 +4,6 @@
 !pyproject.toml
 !uv.lock
 !models.yaml
+!app/schema.sql
+!app/contracts/
+!app/contracts/openapi.json

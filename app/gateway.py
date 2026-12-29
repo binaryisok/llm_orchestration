@@ -10,6 +10,7 @@ import httpx
 from app import provider
 from app.catalog import load_catalog
 from app.ledger import Ledger
+from app.voice import Audio
 
 
 class Gateway:
@@ -17,6 +18,7 @@ class Gateway:
         self._client = client
         self._ledger = ledger
         self._models = load_catalog()
+        self.audio = Audio(client, ledger, self._models)
 
     @classmethod
     def from_env(cls, client: httpx.AsyncClient) -> "Gateway":

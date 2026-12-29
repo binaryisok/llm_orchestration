@@ -1,6 +1,24 @@
+import os
+
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException
 
-from app.health import router
+from app import grading, health, socket_handler
+from app.contract import ContractApp
+from app.service import error, lifespan
 
-app = FastAPI(title="JEE model orchestration")
-app.include_router(router)
+
+def create_app(enabled: bool = False) -> FastAPI:
+    app = ContractApp(title="JEE model orchestration", lifespan=lifespan)
+    app.state.enabled = enabled
+    for cls in (HTTPException, RequestValidationError, Exception):
+        app.add_exception_handler(cls, error)
+    app.include_router(health.router)
+    if enabled:
+        app.include_router(grading.router)
+        app.include_router(socket_handler.router)
+    return app
+
+
+app = create_app(os.getenv("ENABLE_PRIVATE_ROUTES") == "1")

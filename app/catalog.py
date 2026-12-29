@@ -17,7 +17,8 @@ class Model(BaseModel):
     max_input_tokens: Limit
     max_output_tokens: Limit
     input_nanos: Limit
-    output_nanos: Limit
+    output_nanos: int = Field(ge=0, le=10**9)
+    voice: str | None = None
 
     @field_validator("endpoint")
     @classmethod
