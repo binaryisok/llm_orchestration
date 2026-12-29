@@ -1,4 +1,11 @@
 # JEE model orchestration
+## Release verification · 2026-12-29
+
+At 177d612, make check and a second full pytest run each passed 81 tests
+with zero failures, skips or xfails. No flake reproduced. Both emitted one
+Starlette TestClient deprecation warning about httpx. Offline replay, Ruff
+and strict mypy passed.
+
 ## Hardening status
 
 Completed on main, 2026-12-29. See [account limits](../README.md#account-limits)
