@@ -6,11 +6,19 @@ SMOKE_PASSWORD=$(openssl rand -hex 24)
 export LLM_HMAC_SECRET=$(openssl rand -hex 32)
 export SMOKE_PASSWORD OPENAI_API_KEY="$SMOKE_PASSWORD"
 export ORCHESTRATION_DSN="postgresql://postgres:$SMOKE_PASSWORD@db/postgres"
-export REDIS_URL=redis://cache DAILY_LIMIT_NANOS=1 USER_CONCURRENCY=1
+export REDIS_URL=redis://cache DAILY_LIMIT_NANOS=1000000000 USER_CONCURRENCY=1
 export PORT_A=0 PORT_B=0 OTEL_EXPORTER_OTLP_ENDPOINT=
 project=smoke-$(openssl rand -hex 10)
 stack() { docker compose -p "$project" -f compose.yaml -f smoke.yaml "$@"; }
-trap 'stack down -v' EXIT
+export SMOKE_TMP
+SMOKE_TMP=$(mktemp -d)
+cleanup() { stack down -v || true; rm -rf "$SMOKE_TMP"; }
+trap cleanup EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=provider \
+  -addext subjectAltName=DNS:provider -keyout "$SMOKE_TMP/key" -out "$SMOKE_TMP/cert" 2>/dev/null
+chmod 644 "$SMOKE_TMP/key"
+sed "s|https://api.openai.com/|https://provider:8443/|g" ../models.yaml > "$SMOKE_TMP/models.yaml"
+test "$(grep -c endpoint: "$SMOKE_TMP/models.yaml")" = "$(grep -c "endpoint: https://provider:8443/" "$SMOKE_TMP/models.yaml")"
 stack up -d --wait --wait-timeout 90
 for service in tutor-a tutor-b; do
   base="http://$(stack port "$service" 8000)"
@@ -43,3 +51,4 @@ with connect("ws://localhost:8000"+path, additional_headers=headers) as ws:
     else:
         raise AssertionError("oversized message reached auth")
 PY
+stack exec -T tutor-a .venv/bin/python - < smoke_client.py

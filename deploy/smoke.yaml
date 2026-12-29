@@ -1,11 +1,29 @@
 # Disposable integration stack only.
 x-deps: &deps
+  volumes:
+    - ${SMOKE_TMP:?}/models.yaml:/srv/models.yaml:ro
+    - ${SMOKE_TMP:?}/cert:/cert:ro
+  environment:
+    SSL_CERT_FILE: /cert
   depends_on:
+    provider:
+      condition: service_healthy
     db:
       condition: service_healthy
     cache:
       condition: service_healthy
 services:
+  provider:
+    image: ${IMAGE:?}
+    volumes:
+      - ../scripts/stack/provider.py:/srv/provider.py:ro
+      - ${SMOKE_TMP:?}/cert:/cert:ro
+      - ${SMOKE_TMP:?}/key:/key:ro
+    command: [".venv/bin/uvicorn", "provider:app", "--host", "0.0.0.0", "--port", "8443", "--ssl-certfile", "/cert", "--ssl-keyfile", "/key"]
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import httpx,ssl; httpx.get('https://provider:8443/calls',verify=ssl.create_default_context(cafile='/cert')).raise_for_status()"]
+      interval: 2s
+      retries: 20
   tutor-a: *deps
   tutor-b: *deps
   db:

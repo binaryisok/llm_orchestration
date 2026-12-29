@@ -223,6 +223,19 @@ Run `make release-check` with Docker Compose. Main publishes the tested image
 to GHCR and smoke tests the digest. See [rollout and rollback](docs/runbook.md)
 and the [changelog](CHANGELOG.md).
 
+## Standalone service smoke
+
+Run `make service-smoke` from the repository root with Docker Compose v2+,
+Make, Bash, curl and OpenSSL. CI runs it through `make release-check` and
+repeats `bash deploy/smoke.sh IMAGE` against the published image digest.
+The script starts two replicas on random loopback ports, PostgreSQL, Redis
+and a local HTTPS provider with disposable credentials. No backend checkout
+or paid API key is needed. It checks health and trace IDs, unsigned denial,
+ledger sharing, oversized socket rejection, signed chat, WAV transcription
+and synthesis, usage and a four-phase grading result. Look for
+`Signed chat, voice, usage and grading passed` and exit code zero. The exit
+trap removes the Compose stack, volumes and temporary certificate material.
+
 ## Headless stack test
 
 Run `scripts/e2e-stack.sh` with Docker Compose v2+, Bash, Git, OpenSSL and

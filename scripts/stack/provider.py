@@ -45,3 +45,20 @@ async def complete(request: Request):
         yield 'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":12}}\n\ndata: [DONE]\n\n'
 
     return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.post("/v1/audio/transcriptions")
+async def transcribe(request: Request):
+    assert "multipart/form-data" in request.headers["content-type"]
+    assert b"RIFF" in await request.body()
+    return {"text": "What is 2+2?"}
+
+
+@app.post("/v1/audio/speech")
+async def speak(request: Request):
+    from fastapi.responses import Response
+
+    body = await request.json()
+    assert body["response_format"] == "pcm"
+    assert body["input"] == "smoke-voice2+2 = 4"
+    return Response(b"\x01\x02" * 240, media_type="audio/pcm")

@@ -16,5 +16,7 @@ smoke:
 	docker run --rm -v "$$volume:/data" jee-models .venv/bin/python -c 'from app.ledger import Ledger; Ledger("/data/test.sqlite", 10).reserve("u","r","test",9)'; \
 	docker run --rm -v "$$volume:/data" jee-models .venv/bin/python -c 'from app.ledger import Ledger; assert Ledger("/data/test.sqlite", 10).spent("u")==9'
 
-release-check: check smoke
+release-check: check service-smoke
+
+service-smoke: smoke
 	bash deploy/smoke.sh
