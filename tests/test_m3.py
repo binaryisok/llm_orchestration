@@ -72,7 +72,11 @@ def provider(request: httpx.Request) -> httpx.Response:
 
 @pytest.fixture
 def client(
-    postgres: str, redis_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest,
+    postgres: str,
+    redis_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
     # Workers claim the oldest pending job across all owners.
     with psycopg.connect(postgres) as db:
@@ -83,6 +87,8 @@ def client(
     monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
     monkeypatch.setenv("DAILY_LIMIT_NANOS", "1000000000")
     monkeypatch.setenv("LEDGER_PATH", str(tmp_path / "usage.sqlite"))
+    for key, value in getattr(request, "param", {}).items():
+        monkeypatch.setenv(key, value)
     service = create_app(True)
     service.state.enabled = False  # drive each queue step explicitly
     with TestClient(service) as http:
@@ -309,7 +315,12 @@ def test_chat(client: TestClient) -> None:
         denied = client.post(path, json={"text": "Help"})
         assert denied.status_code == 429
         assert denied.json()["request_id"] == "req-42"
-        jsonschema.validate(denied.json(), SPEC["components"]["schemas"]["ApiError"])
+        assert denied.headers["retry-after"] == "1"
+        assert denied.json()["code"] == "rate_limited"
+        schema = create_app(True).openapi()["paths"][path]["post"]["responses"]["429"][
+            "content"
+        ]["application/json"]["schema"]
+        jsonschema.validate(denied.json(), schema)
         with ledger.slot(str(OTHER), 1):
             pass
     assert client.post(path, json={"text": "Help"}).status_code == 200
@@ -566,3 +577,21 @@ def sign(request: httpx.Request) -> None:
     request.headers.update(
         {"x-timestamp": timestamp, "x-nonce": nonce, "x-signature": signature}
     )
+
+
+@pytest.mark.parametrize(
+    ("client", "metric", "maximum"),
+    [
+        ({"USER_REQUESTS_PER_MINUTE": "0"}, "requests_per_minute", 60),
+        ({"USER_TOKENS_PER_MINUTE": "0"}, "tokens_per_minute", 60),
+        ({"DAILY_LIMIT_NANOS": "0"}, "daily_nanos", 86400),
+    ],
+    indirect=["client"],
+)
+def test_chat_budget(client: TestClient, metric: str, maximum: int) -> None:
+    response = client.post("/internal/v1/chat", json={"text": "help"})
+    assert response.status_code == 429
+    assert response.json()["code"] == "rate_limited"
+    assert response.json()["details"] == {"metric": metric}
+    assert 1 <= int(response.headers["retry-after"]) <= maximum
+    assert Ledger(os.environ["LEDGER_PATH"], 10**9).spent(str(OWNER)) == 0

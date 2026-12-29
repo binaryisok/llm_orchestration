@@ -7,6 +7,7 @@ from starlette.exceptions import HTTPException
 from app import chat, grading, health, socket_handler
 from app.contract import ContractApp
 from app.internal import InternalAuth
+from app.ledger import BudgetExceeded
 from app.service import error, lifespan
 from app.tracing import Tracing
 
@@ -17,7 +18,7 @@ def create_app(enabled: bool = False) -> FastAPI:
         app.add_middleware(InternalAuth)
     app.add_middleware(Tracing)
     app.state.enabled = enabled
-    for cls in (HTTPException, RequestValidationError, Exception):
+    for cls in (HTTPException, RequestValidationError, BudgetExceeded, Exception):
         app.add_exception_handler(cls, error)
     app.include_router(health.router)
     if enabled:

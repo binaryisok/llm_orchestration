@@ -36,6 +36,27 @@ class ContractApp(FastAPI):
                         }
                     ]
                     responses = operation["responses"]
+                    if path == "/internal/v1/chat":
+                        schema = components["schemas"]["ApiError"]
+                        responses["429"] = {
+                            "description": "Account limit reached",
+                            "headers": {
+                                "Retry-After": {
+                                    "schema": {"type": "integer", "minimum": 1}
+                                }
+                            },
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        **schema,
+                                        "properties": {
+                                            **schema["properties"],
+                                            "code": {"const": "rate_limited"},
+                                        },
+                                    }
+                                }
+                            },
+                        }
                     responses.pop("422", None)
                     for key in ("4XX", "5XX"):
                         responses[key] = health["responses"][key]

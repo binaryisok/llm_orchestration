@@ -107,3 +107,31 @@ def test_no_ephemeral_or_unattributed_reservations(tmp_path: Path) -> None:
         ledger.reserve(" ", "id", "route", 10)
     with pytest.raises(ValueError):
         ledger.reserve("u", "id", "route", 0)
+
+
+def test_minute_limits(tmp_path: Path) -> None:
+    now = 118.9
+
+    def replica() -> Ledger:
+        return Ledger(
+            tmp_path / "ledger",
+            100,
+            requests_per_minute=2,
+            tokens_per_minute=10,
+            clock=lambda: now,
+        )
+
+    first = replica()
+    first.reserve("a", "1", "text", 10, 10)
+    second = replica()
+    with pytest.raises(BudgetExceeded) as error:
+        second.reserve("a", "2", "text", 10, 1)
+    assert (error.value.metric, error.value.retry_after) == ("tokens_per_minute", 2)
+    first.settle("1", 2, 1, 3)
+    second.reserve("a", "2", "text", 10, 7)
+    with pytest.raises(BudgetExceeded, match="requests_per_minute"):
+        first.reserve("a", "3", "audio", 10)
+    first.reserve("b", "4", "text", 10, 10)
+    now = 120
+    first.reserve("a", "3", "text", 10, 10)
+    assert second.spent("a") == 23

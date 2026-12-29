@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as HTTPError
 
 from app.cache import Cache
 from app.gateway import Gateway
+from app.ledger import BudgetExceeded
 from app.tracing import outgoing
 
 
@@ -24,6 +25,20 @@ async def connect() -> psycopg.AsyncConnection[tuple[Any, ...]]:
 
 
 def error(request: Request, exc: Exception) -> JSONResponse:
+    if isinstance(exc, BudgetExceeded):
+        return JSONResponse(
+            {
+                "code": "rate_limited",
+                "message": f"Account limit reached ({exc.metric})",
+                "details": {"metric": exc.metric},
+                "request_id": request.state.request_id,
+            },
+            429,
+            headers={
+                "Retry-After": str(exc.retry_after),
+                "X-Request-ID": request.state.request_id,
+            },
+        )
     status = (
         exc.status_code
         if isinstance(exc, HTTPError)

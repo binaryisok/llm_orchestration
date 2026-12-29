@@ -8,6 +8,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from psycopg.types.json import Jsonb
 
+from app.ledger import BudgetExceeded
 from app.pipeline import (
     Auth,
     Content,
@@ -135,6 +136,8 @@ class Session:
             ):
                 async for kind, data in stream:
                     await self.emit(message, kind, data)
+        except BudgetExceeded:
+            await self.emit(message, "error", "rate_limited")
         except asyncio.CancelledError:
             raise
         except (WebSocketDisconnect, RuntimeError, psycopg.Error):

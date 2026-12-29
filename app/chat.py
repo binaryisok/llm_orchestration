@@ -5,7 +5,6 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
-from app.ledger import BudgetExceeded
 from app.pipeline import Frame, Text, generate
 from app.provider import ProviderError
 
@@ -28,8 +27,6 @@ async def chat(request: Request, body: Chat) -> dict[str, str]:
             aclosing(generate(state.gateway, str(owner), key, turn)) as stream,
         ):
             return {"text": "".join([part async for _, part in stream])}
-    except BudgetExceeded as exc:
-        raise HTTPException(429) from exc
     except ValueError as exc:
         raise HTTPException(400) from exc
     except (ProviderError, TimeoutError) as exc:

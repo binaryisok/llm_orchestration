@@ -32,7 +32,12 @@ class Gateway:
     def from_env(cls, client: httpx.AsyncClient) -> "Gateway":
         return cls(
             client,
-            Ledger(os.environ["LEDGER_PATH"], int(os.environ["DAILY_LIMIT_NANOS"])),
+            Ledger(
+                os.environ["LEDGER_PATH"],
+                int(os.environ["DAILY_LIMIT_NANOS"]),
+                requests_per_minute=int(os.getenv("USER_REQUESTS_PER_MINUTE", "60")),
+                tokens_per_minute=int(os.getenv("USER_TOKENS_PER_MINUTE", "100000")),
+            ),
         )
 
     async def stream(
@@ -60,7 +65,12 @@ class Gateway:
             + model.max_output_tokens * model.output_nanos
         )
         await asyncio.to_thread(
-            self._ledger.reserve, user_id, request_id, model.name, maximum
+            self._ledger.reserve,
+            user_id,
+            request_id,
+            model.name,
+            maximum,
+            model.max_input_tokens + model.max_output_tokens,
         )
         # Without definitive usage the original hold survives cancellation or failure.
         async with aclosing(provider.stream(self._client, model, prompt)) as events:

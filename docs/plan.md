@@ -1,4 +1,11 @@
 # JEE model orchestration
+## Hardening status
+
+1. Implemented shared per-account minute budgets and HTTP 429 retry hints.
+2. Next, bound socket setup, frames and concurrent sessions.
+3. Pending provider timeout, retry and error handling.
+4. Pending operator documentation and final verification.
+
 ## M3 scope update
 
 The requested M3 combines the tutor, voice and grading work originally

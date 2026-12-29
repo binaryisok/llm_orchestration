@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -11,7 +12,12 @@ from pathlib import Path
 
 
 class BudgetExceeded(Exception):
-    """A new reservation would exceed the user's UTC daily allowance."""
+    """Admission would exceed an account limit."""
+
+    def __init__(self, metric: str = "daily_nanos", retry_after: int | None = None):
+        self.metric = metric
+        self.retry_after = retry_after or (86400 - int(time.time()) % 86400)
+        super().__init__(metric)
 
 
 class DuplicateRequest(Exception):
@@ -54,9 +60,17 @@ class Ledger:
         path: str | Path,
         daily_limit: int,
         *,
+        requests_per_minute: int = 60,
+        tokens_per_minute: int = 100_000,
+        clock: Callable[[], float] = time.time,
         today: Callable[[], date] = _utc_day,
     ) -> None:
         _validate(daily_limit)
+        _validate(requests_per_minute)
+        _validate(tokens_per_minute)
+        self._requests = requests_per_minute
+        self._tokens = tokens_per_minute
+        self._clock = clock
         if str(path) in ("", ":memory:"):
             raise ValueError("a persistent database path is required")
         self._path = Path(path).absolute()
@@ -64,6 +78,13 @@ class Ledger:
         self._today = today
         with closing(sqlite3.connect(self._path)) as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS admissions (
+                    request_id TEXT PRIMARY KEY NOT NULL,
+                    user_id TEXT NOT NULL,
+                    minute INTEGER NOT NULL,
+                    tokens INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS admissions_window ON admissions(minute,user_id);
                 CREATE TABLE IF NOT EXISTS usage (
                     request_id TEXT PRIMARY KEY NOT NULL,
                     user_id TEXT NOT NULL,
@@ -77,9 +98,12 @@ class Ledger:
                 CREATE INDEX IF NOT EXISTS usage_user_day ON usage(user_id, day);
             """)
 
-    def reserve(self, user_id: str, request_id: str, model: str, amount: int) -> None:
+    def reserve(
+        self, user_id: str, request_id: str, model: str, amount: int, tokens: int = 0
+    ) -> None:
         """Commit before dispatch. Never release a hold on an ambiguous failure."""
         _validate(amount)
+        _validate(tokens)
         if amount == 0 or not all(s.strip() for s in (user_id, request_id, model)):
             raise ValueError("positive amount and nonempty identifiers required")
         with closing(sqlite3.connect(self._path)) as db, db:
@@ -92,6 +116,21 @@ class Ledger:
                 raise DuplicateRequest
             if _spent(db, user_id, day) + amount > self._limit:
                 raise BudgetExceeded
+            now = int(self._clock())
+            minute, elapsed = divmod(now, 60)
+            db.execute("DELETE FROM admissions WHERE minute < ?", (minute,))
+            count, used = db.execute(
+                "SELECT count(*), COALESCE(sum(tokens),0) FROM admissions WHERE minute=? AND user_id=?",
+                (minute, user_id),
+            ).fetchone()
+            if count >= self._requests:
+                raise BudgetExceeded("requests_per_minute", 60 - elapsed)
+            if used + tokens > self._tokens:
+                raise BudgetExceeded("tokens_per_minute", 60 - elapsed)
+            db.execute(
+                "INSERT INTO admissions VALUES (?,?,?,?)",
+                (request_id, user_id, minute, tokens),
+            )
             db.execute(
                 """INSERT INTO usage (request_id, user_id, model, day, reserved)
                    VALUES (?, ?, ?, ?, ?)""",
@@ -111,7 +150,13 @@ class Ledger:
                    WHERE request_id = ? AND amount IS NULL""",
                 (*values, request_id),
             )
-            if updated.rowcount == 0:
+            if updated.rowcount:
+                # Audio is metered in seconds/characters, never text tokens.
+                db.execute(
+                    "UPDATE admissions SET tokens=? WHERE request_id=? AND tokens>0",
+                    (input_tokens + output_tokens, request_id),
+                )
+            else:
                 row = db.execute(
                     """SELECT input_tokens, output_tokens, amount FROM usage
                        WHERE request_id = ?""",
@@ -155,4 +200,5 @@ class Ledger:
 
 
 class Busy(BudgetExceeded):
-    pass
+    def __init__(self) -> None:
+        super().__init__("concurrency", 1)
