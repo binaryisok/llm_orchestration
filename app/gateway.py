@@ -18,12 +18,19 @@ class Gateway:
     def __init__(self, client: httpx.AsyncClient, ledger: Ledger):
         self.cache: Cache | None = None
         self.limit = int(os.getenv("USER_CONCURRENCY", "2"))
+        self.stream_limit = int(os.getenv("USER_STREAM_LIMIT", "2"))
+        if self.stream_limit < 1:
+            raise ValueError("USER_STREAM_LIMIT")
         if self.limit < 1:
             raise ValueError("USER_CONCURRENCY")
         self._client = client
         self._ledger = ledger
         self._models = load_catalog()
         self.audio = Audio(client, ledger, self._models)
+
+    def stream_slot(self, user: str) -> AbstractContextManager[None]:
+        # Separate lock namespace so a socket can still acquire a model turn.
+        return self._ledger.slot("socket:" + user, self.stream_limit)
 
     def slot(self, user: str) -> AbstractContextManager[None]:
         return self._ledger.slot(user, self.limit)

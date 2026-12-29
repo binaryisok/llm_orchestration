@@ -2,7 +2,7 @@
 ## Hardening status
 
 1. Implemented shared per-account minute budgets and HTTP 429 retry hints.
-2. Next, bound socket setup, frames and concurrent sessions.
+2. Implemented one 4 KiB setup frame, 2,600,000-byte messages and shared socket slots.
 3. Pending provider timeout, retry and error handling.
 4. Pending operator documentation and final verification.
 

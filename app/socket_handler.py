@@ -8,7 +8,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from psycopg.types.json import Jsonb
 
-from app.ledger import BudgetExceeded
+from app.ledger import BudgetExceeded, Busy
 from app.pipeline import (
     Auth,
     Content,
@@ -26,14 +26,26 @@ from app.service import connect
 router = APIRouter()
 HEARTBEAT = 20
 AUTH_TIMEOUT = 5
+AUTH_BYTES = 4096
+FRAME_BYTES = 2_600_000
 
 
-async def receive(ws: WebSocket) -> str:
+class OversizedFrame(Exception):
+    pass
+
+
+async def receive(ws: WebSocket, limit: int = FRAME_BYTES) -> str:
     packet = await ws.receive()
     if packet["type"] == "websocket.disconnect":
         raise WebSocketDisconnect
     data = packet.get("text")
-    if not isinstance(data, str) or len(data.encode()) > 2600000:
+    if not isinstance(data, str):
+        if len(packet.get("bytes") or b"") > limit:
+            raise OversizedFrame
+        raise HTTPException(400)
+    if len(data.encode()) > limit:
+        raise OversizedFrame
+    if not data:
         raise ValueError
     return data
 
@@ -224,13 +236,19 @@ class Session:
 async def socket(ws: WebSocket) -> None:
     await ws.accept()
     try:
-        async with asyncio.timeout(AUTH_TIMEOUT):
-            auth = Auth.model_validate_json(await receive(ws))
-            owner = ws.state.owner
-        async with await connect() as db:
-            session = Session(ws, db, owner, auth.conversation_id)
-            if await session.resume(auth.last_event_id):
-                await session.run()
+        owner = ws.state.owner
+        with ws.app.state.gateway.stream_slot(str(owner)):
+            # HMAC already verified. Exactly one setup frame, no pings or retries.
+            async with asyncio.timeout(AUTH_TIMEOUT):
+                auth = Auth.model_validate_json(await receive(ws, AUTH_BYTES))
+            async with await connect() as db:
+                session = Session(ws, db, owner, auth.conversation_id)
+                if await session.resume(auth.last_event_id):
+                    await session.run()
+    except* OversizedFrame:
+        await ws.close(1009)
+    except* Busy:
+        await ws.close(1013)
     except* WebSocketDisconnect:
         pass
     except* (ValueError, TimeoutError, HTTPException):

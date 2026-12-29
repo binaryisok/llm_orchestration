@@ -1,10 +1,9 @@
 import asyncio
 import base64
-import hmac
 import json
 import os
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -16,7 +15,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from redis import Redis
-from testcontainers.community.redis import RedisContainer
 
 from app import grading, prompts, socket_handler
 from app.cache import Cache
@@ -24,12 +22,10 @@ from app.gateway import Gateway
 from app.ledger import Ledger
 from app.main import app, create_app
 from app.tracing import outgoing
+from tests.helpers import OTHER, OWNER, WS, auth, provider, sign
 
-WS = "/internal/v2/tutor"
 JOBS = "/internal/v1/grading"
 SPEC = json.loads(Path("app/contracts/openapi.json").read_text())
-OWNER = uuid4()
-OTHER = uuid4()
 
 
 def test_contract() -> None:
@@ -44,74 +40,6 @@ def test_contract() -> None:
             jsonschema.validate(
                 response.json(), SPEC["components"]["schemas"]["ApiError"]
             )
-
-
-@pytest.fixture(scope="module")
-def redis_url() -> Iterator[str]:
-    with RedisContainer("redis:7-alpine") as server:
-        yield f"redis://{server.get_container_host_ip()}:{server.get_exposed_port(6379)}"
-
-
-def provider(request: httpx.Request) -> httpx.Response:
-    if request.headers.get("x-request-id") == "req-42":
-        assert request.headers["traceparent"].startswith("00-")
-    match request.url.path:
-        case "/v1/audio/transcriptions":
-            assert b"RIFF" in request.content
-            return httpx.Response(200, json={"text": "Explain gravity"})
-        case "/v1/audio/speech":
-            text = json.loads(request.content)["input"]
-            return httpx.Response(200, content=text.encode())
-        case "/v1/chat/completions":
-            return httpx.Response(
-                200,
-                text='data: {"choices":[{"delta":{"content":"One."}}]}\n\ndata: {"choices":[{"delta":{"content":"Two."}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}\n\ndata: [DONE]\n\n',
-            )
-    raise AssertionError
-
-
-@pytest.fixture
-def client(
-    request: pytest.FixtureRequest,
-    postgres: str,
-    redis_url: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[TestClient]:
-    # Workers claim the oldest pending job across all owners.
-    with psycopg.connect(postgres) as db:
-        db.execute("TRUNCATE grading CASCADE")
-    monkeypatch.setenv("ORCHESTRATION_DSN", postgres)
-    monkeypatch.setenv("LLM_HMAC_SECRET", uuid4().hex)
-    monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
-    monkeypatch.setenv("DAILY_LIMIT_NANOS", "1000000000")
-    monkeypatch.setenv("LEDGER_PATH", str(tmp_path / "usage.sqlite"))
-    for key, value in getattr(request, "param", {}).items():
-        monkeypatch.setenv(key, value)
-    service = create_app(True)
-    service.state.enabled = False  # drive each queue step explicitly
-    with TestClient(service) as http:
-        transport = httpx.AsyncClient(
-            transport=httpx.MockTransport(provider), event_hooks={"request": [outgoing]}
-        )
-        service.state.gateway = Gateway.from_env(transport)
-        cache = Cache(redis_url)
-        service.state.gateway.cache = cache
-        http.headers.update({"X-User-ID": str(OWNER), "Idempotency-Key": uuid4().hex})
-        http.event_hooks["request"].append(sign)
-        yield http
-        assert http.portal
-        http.portal.call(cache.redis.aclose)
-        http.portal.call(transport.aclose)
-
-
-def auth() -> dict[str, object]:
-    return {
-        "type": "auth",
-        "version": 2,
-        "conversation_id": uuid4().hex,
-    }
 
 
 def test_resume(client: TestClient) -> None:
@@ -565,18 +493,6 @@ def test_internal_auth(client: TestClient) -> None:
     )
     assert client.send(req).status_code == 200
     assert client.send(req).status_code == 401
-
-
-def sign(request: httpx.Request) -> None:
-    timestamp, nonce = str(int(time.time())), str(uuid4())
-    owner = request.headers["x-user-id"]
-    prefix = f"{request.method}\n{request.url.path}\n{timestamp}\n{nonce}\n{owner}\n".encode()
-    signature = hmac.digest(
-        os.environ["LLM_HMAC_SECRET"].encode(), prefix + request.read(), "sha256"
-    ).hex()
-    request.headers.update(
-        {"x-timestamp": timestamp, "x-nonce": nonce, "x-signature": signature}
-    )
 
 
 @pytest.mark.parametrize(
