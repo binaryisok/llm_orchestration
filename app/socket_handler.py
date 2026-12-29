@@ -197,6 +197,8 @@ class Session:
                         else:
                             awaiting = False
                         continue
+                    if self.ws.app.state.drain.stopping:
+                        continue
                     message = frame.client_message_id
                     busy = active is not None and not active.done()
                     if isinstance(frame, Interrupt):
@@ -242,6 +244,9 @@ class Session:
             finally:
                 if active:
                     active.cancel()
+                    if current and self.ws.app.state.drain.stopping:
+                        await asyncio.gather(active, return_exceptions=True)
+                        await self.emit(current, "interrupted")
 
 
 @router.websocket("/internal/v2/tutor")

@@ -87,7 +87,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cache = Cache(os.environ["REDIS_URL"])
         app.state.gateway.cache = cache
         async with asyncio.TaskGroup() as group:
-            task = group.create_task(worker(app.state.gateway))
+            task = group.create_task(worker(app.state.gateway, app.state.drain))
             retention = group.create_task(daily_purge(retention_days()))
             try:
                 yield

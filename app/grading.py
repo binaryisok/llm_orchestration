@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.drain import Drain
 from app.gateway import Gateway
 from app.ledger import Busy
 from app.prompts import PHASES, examiner
@@ -131,8 +132,8 @@ async def step(gateway: Gateway) -> bool:
         return True
 
 
-async def worker(gateway: Gateway) -> None:
-    while True:
+async def worker(gateway: Gateway, drain: "Drain") -> None:
+    while not drain.stopping:
         try:
             if await step(gateway):
                 continue

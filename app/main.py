@@ -6,6 +6,7 @@ from starlette.exceptions import HTTPException
 
 from app import chat, grading, health, socket_handler, usage, voice_http
 from app.contract import ContractApp
+from app.drain import Admission, Drain
 from app.internal import InternalAuth
 from app.ledger import BudgetExceeded
 from app.service import error, lifespan
@@ -16,6 +17,8 @@ def create_app(enabled: bool = False) -> FastAPI:
     app = ContractApp(title="JEE model orchestration", lifespan=lifespan)
     if enabled:
         app.add_middleware(InternalAuth)
+    app.state.drain = Drain()
+    app.add_middleware(Admission, drain=app.state.drain)
     app.add_middleware(Tracing)
     app.state.enabled = enabled
     for cls in (HTTPException, RequestValidationError, BudgetExceeded, Exception):
