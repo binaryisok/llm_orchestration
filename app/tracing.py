@@ -3,6 +3,7 @@ import os
 import re
 import sys
 from contextvars import ContextVar
+from time import perf_counter
 from uuid import uuid4
 
 import httpx
@@ -13,6 +14,8 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app import metrics
 
 access = logging.getLogger("orchestration.access")
 access.setLevel(logging.INFO)
@@ -52,6 +55,7 @@ class Tracing:
         token = current.set(rid)
 
         outcome = "incomplete"
+        started = perf_counter()
 
         async def respond(message: Message) -> None:
             nonlocal outcome
@@ -87,6 +91,9 @@ class Tracing:
             raise
         finally:
             current.reset(token)
+            if scope.get("path") != "/metrics":
+                metrics.requests.labels(scope["type"], outcome).inc()
+                metrics.latency.labels(scope["type"]).observe(perf_counter() - started)
             access.info(
                 "request_id=%s method=%s route=%s outcome=%s",
                 rid,

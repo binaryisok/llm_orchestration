@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from app.metrics import rejections
+
 
 class BudgetExceeded(Exception):
     """Admission would exceed an account limit."""
@@ -140,14 +142,17 @@ class Ledger:
             ).fetchone():
                 raise DuplicateRequest
             if _spent(db, user_id, day) + amount > self._limit:
+                rejections.labels("daily_nanos").inc()
                 raise BudgetExceeded
             now = int(self._clock())
             minute, elapsed = divmod(now, 60)
             db.execute("DELETE FROM admissions WHERE minute < ?", (minute,))
             count, used = _counts(db, user_id, minute)
             if count >= self._requests:
+                rejections.labels("requests_per_minute").inc()
                 raise BudgetExceeded("requests_per_minute", 60 - elapsed)
             if used + tokens > self._tokens:
+                rejections.labels("tokens_per_minute").inc()
                 raise BudgetExceeded("tokens_per_minute", 60 - elapsed)
             db.execute(
                 "INSERT INTO admissions VALUES (?,?,?,?)",
@@ -218,6 +223,7 @@ class Ledger:
                     continue
                 yield
                 return
+        rejections.labels("concurrency").inc()
         raise Busy
 
 

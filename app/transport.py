@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from app.catalog import Model
+from app.metrics import streams
 
 TIMEOUT = httpx.Timeout(connect=5, pool=5, write=15, read=30)
 ATTEMPTS = 3
@@ -41,35 +42,38 @@ def credentials(model: Model) -> dict[str, str]:
 async def call(
     client: httpx.AsyncClient, model: Model, **kwargs: Any
 ) -> AsyncIterator[httpx.Response]:
-    for attempt in range(ATTEMPTS):
-        if attempt:
-            await asyncio.sleep(uniform(0, 0.1 * 2 ** (attempt - 1)))
-        accepted = False
-        try:
-            async with client.stream(
-                "POST",
-                model.endpoint,
-                timeout=TIMEOUT,
-                follow_redirects=False,
-                **kwargs,
-            ) as response:
-                status = response.status_code
-                if status == 200:
-                    # Never replay an accepted call, even before the first delta.
-                    accepted = True
-                    yield response
-                    return
-                if status in TRANSIENT and attempt + 1 < ATTEMPTS:
-                    continue
-                mapped = {408: 504, 504: 504, 429: 503, 503: 503}.get(status, 502)
-                raise ProviderError("provider rejected request", mapped)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            if accepted or attempt + 1 == ATTEMPTS:
+    with streams.track_inprogress():
+        for attempt in range(ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(uniform(0, 0.1 * 2 ** (attempt - 1)))
+            accepted = False
+            try:
+                async with client.stream(
+                    "POST",
+                    model.endpoint,
+                    timeout=TIMEOUT,
+                    follow_redirects=False,
+                    **kwargs,
+                ) as response:
+                    status = response.status_code
+                    if status == 200:
+                        # Never replay an accepted call, even before the first delta.
+                        accepted = True
+                        yield response
+                        return
+                    if status in TRANSIENT and attempt + 1 < ATTEMPTS:
+                        continue
+                    mapped = {408: 504, 504: 504, 429: 503, 503: 503}.get(status, 502)
+                    raise ProviderError("provider rejected request", mapped)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                if accepted or attempt + 1 == ATTEMPTS:
+                    raise ProviderError(
+                        "provider connection failed",
+                        504 if isinstance(exc, httpx.TimeoutException) else 502,
+                    ) from None
+            except httpx.TimeoutException:
+                raise ProviderError("provider timed out", 504) from None
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 raise ProviderError(
-                    "provider connection failed",
-                    504 if isinstance(exc, httpx.TimeoutException) else 502,
+                    "invalid or interrupted provider response"
                 ) from None
-        except httpx.TimeoutException:
-            raise ProviderError("provider timed out", 504) from None
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            raise ProviderError("invalid or interrupted provider response") from None

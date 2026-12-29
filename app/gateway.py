@@ -2,8 +2,8 @@
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator
-from contextlib import AbstractContextManager, aclosing
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import AbstractContextManager, aclosing, contextmanager
 
 import httpx
 
@@ -11,6 +11,7 @@ from app import provider
 from app.cache import Cache
 from app.catalog import load_catalog
 from app.ledger import Ledger, MinuteUsage
+from app.metrics import provider_errors
 from app.transport import credentials
 from app.voice import Audio
 
@@ -36,8 +37,14 @@ class Gateway:
         # Separate lock namespace so a socket can still acquire a model turn.
         return self._ledger.slot("socket:" + user, self.stream_limit)
 
-    def slot(self, user: str) -> AbstractContextManager[None]:
-        return self._ledger.slot(user, self.limit)
+    @contextmanager
+    def slot(self, user: str) -> Iterator[None]:
+        with self._ledger.slot(user, self.limit):
+            try:
+                yield
+            except provider.ProviderError as exc:
+                provider_errors.labels(exc.code).inc()
+                raise
 
     @classmethod
     def from_env(cls, client: httpx.AsyncClient) -> "Gateway":
