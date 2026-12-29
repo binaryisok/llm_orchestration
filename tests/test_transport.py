@@ -140,3 +140,47 @@ def test_no_replay_after_output(monkeypatch: pytest.MonkeyPatch) -> None:
 
     asyncio.run(run())
     assert calls == 1
+
+
+@pytest.mark.parametrize(
+    ("slow", "attempts", "code"),
+    [(True, 1, "upstream_timeout"), (False, 3, "upstream_unavailable")],
+)
+def test_local_provider_failure(
+    monkeypatch: pytest.MonkeyPatch, slow: bool, attempts: int, code: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
+    assert transport.TIMEOUT.connect == 5 and transport.TIMEOUT.read == 30
+    monkeypatch.setattr(transport, "TIMEOUT", httpx.Timeout(2, read=0.25))
+    calls = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal calls
+        await reader.readuntil(b"\r\n\r\n")
+        calls += 1
+        if slow:
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        else:
+            writer.write(
+                b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+        await writer.drain()
+        if slow:
+            await reader.read()
+        writer.close()
+
+    async def run() -> None:
+        async with (
+            await asyncio.start_server(serve, "127.0.0.1", 0) as server,
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            port = server.sockets[0].getsockname()[1]
+            model = load_catalog()["tutor"].model_copy(
+                update={"endpoint": f"http://127.0.0.1:{port}/chat"}
+            )
+            with pytest.raises(ProviderError) as error:
+                await anext(stream(client, model, "help"))
+            assert error.value.code == code
+            assert calls == attempts
+
+    asyncio.run(run())
