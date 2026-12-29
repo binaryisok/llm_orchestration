@@ -18,11 +18,20 @@ import hmac
 import os
 
 
-def sign(method, path, timestamp, nonce, user_id, body):
+def sign(method, path, timestamp, nonce, user_id, body, tier=None):
     prefix = f"{method}\n{path}\n{timestamp}\n{nonce}\n{user_id}\n".encode("utf-8")
+    if tier is not None:
+        prefix = f"model-tier-v1\n{tier}\n".encode("utf-8") + prefix
     key = os.environ["LLM_HMAC_SECRET"].encode("utf-8")
     return hmac.digest(key, prefix + body, "sha256").hex()
 ```
+
+For tier-aware calls, send exactly one `X-Model-Tier` matching
+`[a-z][a-z0-9_-]{0,63}`. Pass that exact value as `tier` above, including
+on the WebSocket GET. Derive it from trusted account data. The version
+line and tier precede the method. Omitting both the header and these lines
+retains the original signature and selects the [default tier](../README.md#account-model-routing).
+Adding, removing or changing the header without signing again fails verification.
 
 Use the uppercase method and the decoded ASGI route path including the leading
 slash, excluding the mount root, origin and query string. Preserve trailing

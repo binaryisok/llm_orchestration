@@ -8,7 +8,7 @@ See AGENTS.md for the rules agents follow here, and docs/plan.md for the milesto
 
 Use Python 3.12 and uv. Run `make check` to install locked dependencies
 and run lint, formatting, strict type checks and tests. Start locally with
-`uv run uvicorn app.main:app --ws-max-size 2600000`. GET /v1/health returns `{"status":"ok"}`.
+`uv run --locked python -m app.server`. GET /v1/health returns `{"status":"ok"}`.
 Run `make smoke` with Docker to build and probe the production image.
 
 Model routes and per-token rates in USD nanodollars live in models.yaml.
@@ -16,7 +16,7 @@ Supply the named environment variable at runtime. Provider tests use mock
 HTTP transports. Review rates against the provider before deployment.
 
 Use `Gateway.from_env(client)` with a dedicated httpx.AsyncClient and
-consume `stream` inside contextlib.aclosing. Supply a trusted user ID and
+select `gateway.for_tier(tier, "tutor")` before consuming its `stream` inside contextlib.aclosing. Supply a trusted user ID and
 a globally unique request ID. Set DAILY_LIMIT_NANOS in billionths of a USD
 per user per UTC day and LEDGER_PATH to a persistent SQLite file. Mount
 a named Docker volume at /data. Use one host and one shared ledger.
@@ -30,11 +30,12 @@ without prompt or completion text. No public model routes are enabled yet.
 
 ## API surface
 
-Only health and the FastAPI documentation routes are mounted by default.
+Health, metrics and the FastAPI documentation routes are mounted by default.
 Set `ENABLE_PRIVATE_ROUTES=1` to mount the signed internal operations.
 
 | Method and path | Success | Input and output |
 |---|---|---|
+| GET `/metrics` | 200 | Unsigned Prometheus exposition for private scrapers |
 | GET `/v1/health` | 200 | Process liveness, `{"status":"ok"}`. No dependency checks |
 | POST `/internal/v1/chat` | 200 | JSON `text` in and JSON `text` out |
 | POST `/internal/v1/voice` | 200 | Binary WAV in, JSON transcript, text, PCM and retention out |
@@ -58,16 +59,17 @@ accept 1–128 characters matching `[A-Za-z0-9._:-]` per character.
 |---|---|---|
 | 400 | `BAD_REQUEST` | Invalid schema, WAV data, identifier or prompt size |
 | 401 | `UNAUTHORIZED` | Invalid, missing or replayed signature, or Authorization header |
+| 403 | `no_allowed_model` | Tier has no usable candidate for a required route |
 | 404 | `NOT_FOUND` | Unknown path or no grading job for this account |
 | 405 | `BAD_REQUEST` | Unsupported method |
-| 409 | `CONFLICT` | Grading key reused with changed script |
+| 409 | `CONFLICT` | Grading key reused with changed script or tier |
 | 413 | `PAYLOAD_TOO_LARGE` | Internal HTTP body exceeds byte cap, checked before signature |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Voice upload lacks audio/wav |
 | 429 | `rate_limited` | Account limit, with Retry-After in seconds |
 | 499 | `INTERNAL_ERROR` | Chat or voice client disconnected, normally visible only in logs |
 | 500 | `INTERNAL_ERROR` | Unhandled service failure |
 | 502 | `upstream_unavailable` | Provider rejection or invalid output |
-| 503 | `service_unavailable` | Nonce store, credential or provider unavailable |
+| 503 | `service_unavailable` | Process draining, nonce store or provider unavailable |
 | 504 | `upstream_timeout` | Provider or turn timeout |
 
 ### Private integration
@@ -76,7 +78,9 @@ Every internal HTTP request and socket upgrade requires LLM_HMAC_SECRET shared
 with the backend. Send X-Timestamp (Unix seconds within 60 seconds), X-Nonce
 (fresh lowercase UUID), X-User-ID (canonical lowercase UUID from the authenticated
 session) and X-Signature (lowercase hex HMAC-SHA256 over method,
-path, timestamp, nonce, user ID and exact body joined by LF). Upgrades use GET and an
+path, timestamp, nonce, user ID and exact body joined by LF). When sending
+X-Model-Tier, prepend the version and tier as described in the
+[signing guide](docs/internal-auth.md). Upgrades use GET and an
 empty body. Redis must be available to reject replays across replicas.
 Omit Authorization headers and extra JSON fields. The body cap is 131,072
 bytes except on the voice path. Each valid nonce is reserved for 121 seconds.
@@ -180,7 +184,7 @@ POST /internal/v1/grading with Idempotency-Key and
 a JSON body like `{"script":"Question 1 ... Answer ..."}` (up to 8000 UTF-8
 bytes). The 202 response contains id, kind grading and status. Poll
 GET /internal/v1/grading/{id} with the same account for the verified text
-result. A changed script under the same key returns 409.
+result. A changed script or tier under the same key returns 409.
 Scripts must be nonblank and contain no NUL. The job moves from `queued`
 to `running` and then `succeeded` or `failed`. A failure can occur in the
 first phase. Only a verified job includes `result`. Each phase output must
@@ -192,7 +196,76 @@ resumes from the first missing output. If the ledger already recorded that
 phase without a committed output, the job fails closed for manual billing
 review. Provider and budget failures also end the job as failed.
 
+## Account model routing
+
+The backend derives `X-Model-Tier` from the authenticated account and signs
+it with the user ID on each POST or socket upgrade. Strip client-supplied
+values. See the [versioned signing example](docs/internal-auth.md).
+The pinned backend contract lists plan IDs but does not define this private
+header. Coordinate signer rollout before enabling advanced models. Existing
+signatures without a tier use the catalog default, currently `free`. A socket
+keeps the signed tier until reconnect. Grading stores the tier at submission
+and resolves it for each phase. Older jobs with a null tier use the default.
+
+[models.yaml](models.yaml) defines ordered candidates for each operation.
+The current chains are shown in priority order.
+
+| Tier | Chat and voice tutor | Grading |
+|---|---|---|
+| free | tutor | grading |
+| plus | advanced_tutor → tutor | grading |
+| pro | advanced_tutor → tutor | advanced_grading → grading |
+
+The baseline aliases use GPT-5.4 mini with `OPENAI_API_KEY`. Advanced
+aliases use [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4)
+and require `OPENAI_ADVANCED_API_KEY`. Each tier permits the same
+`transcribe` and `speak` aliases. Selection takes the first listed model
+with a nonblank credential. Voice checks all three routes before transcription.
+An unknown tier, missing route, empty list or exhausted chain returns HTTP
+403 or a terminal socket error with data `no_allowed_model` before any
+provider call or budget reservation. A phase that loses access fails the job.
+Malformed, duplicated or tampered tier headers fail authentication.
+
+The selected model determines limits, reservation and settlement. Budget
+rejections, provider failures and partial responses never trigger a model
+switch. Transport retries stay on the selected model.
+
 ## Runtime limits and operations
+
+### Graceful drain
+
+Use the image entry point or `uv run --locked python -m app.server`
+(one process per replica, `PORT` defaults to 8000). Running Uvicorn directly
+bypasses the drain handler. Allow at least 10 seconds before forced shutdown.
+
+On SIGTERM the process rejects new HTTP work with 503 while the listener
+closes, stops taking new turns and stops polling for grading work. It allows
+up to three seconds for socket cleanup. Active turns cancel generation,
+persist an `interrupted` event unless already terminal, then close with
+1012 and reason `Service restarting`. Reconnect with the last processed
+event ID. If cleanup was cut short, resume marks unfinished turns interrupted.
+Uvicorn then gives outstanding requests up to four seconds to finish before
+cancelling them. Grading retains committed phases. Unconfirmed charges keep
+their holds. A nine-second watchdog forces exit with status 1 if shutdown hangs.
+
+### Prometheus metrics
+
+Scrape unsigned `GET /metrics` on each replica over the private network.
+Block public ingress. The endpoint is omitted from OpenAPI and its own
+traffic is excluded. Counters reset on restart. Labels omit account IDs,
+request IDs, prompts and raw paths.
+
+| Series | Meaning |
+|---|---|
+| `llm_requests_total{protocol,outcome}` | Completed HTTP requests by status and socket sessions by close code, accepted disconnect or failure |
+| `llm_request_duration_seconds` | Histogram by protocol including the full socket lifetime |
+| `llm_active_streams` | Provider calls in progress, including connection and retry time |
+| `llm_provider_errors_total{code}` | Terminal provider errors after retries |
+| `llm_budget_rejections_total{metric}` | Daily spend, minute request or token limits and concurrency denials |
+
+For fleet HTTP p95 latency in seconds, use
+`histogram_quantile(0.95, sum by (le) (rate(llm_request_duration_seconds_bucket{protocol="http"}[5m])))`.
+
 
 Private mode also requires REDIS_URL. Both replicas must share the dedicated
 database, Redis, local /data volume and limit settings. SQLite transactions
@@ -276,7 +349,7 @@ are never replayed. Check billing before retrying an ambiguous failure.
 | Chat and voice HTTP | Code and socket error data | Cause |
 |---|---|---|
 | 502 | `upstream_unavailable` | Connection failure, invalid or incomplete output, other provider rejection |
-| 503 | `service_unavailable` | Missing credential or exhausted provider 429 or 503 |
+| 503 | `service_unavailable` | Credential lost after selection or exhausted provider 429 or 503 |
 | 504 | `upstream_timeout` | Timeout or exhausted provider 408 or 504 |
 
 These responses and account limits use the lower-case codes in the

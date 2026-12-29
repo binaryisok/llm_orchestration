@@ -8,10 +8,15 @@ gateway that terminates TLS, limits request sizes and strips untrusted trace
 headers. Use a dedicated PostgreSQL
 database with session connections and DDL privileges for startup. Set a
 dedicated Redis URL and restrict both stores to service clients. Start
-`uv run --locked uvicorn app.main:app --ws-max-size 2600000` and verify GET /v1/health returns
+`uv run --locked python -m app.server` and verify GET /v1/health returns
 200 and status ok. This is liveness only. Verify a private chat without
 a signature returns 401 and a synthetic authorized turn returns text
 before admitting traffic. Authorized turns incur spend.
+
+Scrape [metrics](../README.md#prometheus-metrics) separately on each private
+replica. For restarts, remove one replica from rotation, send SIGTERM and
+allow at least ten seconds for [drain](../README.md#graceful-drain).
+Verify health and a signed turn before rotating the next replica.
 
 ## Logs and model configuration
 
