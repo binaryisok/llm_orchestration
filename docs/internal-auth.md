@@ -28,7 +28,9 @@ Use the uppercase method and the decoded ASGI route path including the leading
 slash, excluding the mount root, origin and query string. Preserve trailing
 slashes. Each separator is one LF byte. Keep the LF after the user ID even
 for an empty body. Serialize JSON once and send those same bytes without
-adding a newline. HTTP bodies are limited to 131072 bytes. For a WebSocket
+adding a newline. HTTP bodies are limited to 131072 bytes except on
+`/internal/v1/voice`, which allows 1924096 bytes. Sign the raw WAV bytes
+including the header. For a WebSocket
 handshake sign `GET` and an empty body.
 
 The service reserves each valid nonce globally for 121 seconds. Invalid or

@@ -1,6 +1,6 @@
 # llm_orchestration
 
-Owns every model call: tutor chat and voice, question retrieval, answer-script grading. Source of truth: TotalEducationn/llm_orchestration (read-only).
+Runs the JEE tutor, voice turns and asynchronous answer-script grading.
 
 Stack: Python 3.12 / FastAPI
 
@@ -28,7 +28,49 @@ Reconcile against provider records before manually settling pending entries.
 Request IDs cannot be reused. The ledger stores identifiers and counts,
 without prompt or completion text. No public model routes are enabled yet.
 
-## Private M3 integration
+## API surface
+
+Only health and the FastAPI documentation routes are mounted by default.
+Set `ENABLE_PRIVATE_ROUTES=1` to mount the signed internal operations.
+
+| Method and path | Success | Input and output |
+|---|---|---|
+| GET `/v1/health` | 200 | Process liveness, `{"status":"ok"}`. No dependency checks |
+| POST `/internal/v1/chat` | 200 | JSON `text` in and JSON `text` out |
+| POST `/internal/v1/voice` | 200 | Binary WAV in, JSON transcript, text, PCM and retention out |
+| GET `/internal/v1/usage` | 200 | Empty body, current account minute totals |
+| POST `/internal/v1/grading` | 202 | JSON script and Idempotency-Key, job state |
+| GET `/internal/v1/grading/{id}` | 200 | Owner-scoped job by UUID, result on success |
+| WebSocket `/internal/v2/tutor` | 101 | Signed upgrade, JSON text frames, event replay |
+
+FastAPI also serves GET `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and
+`/redoc` without signatures. Restrict these at ingress. OpenAPI covers HTTP.
+The [socket protocol](#tutor) is documented separately.
+
+### HTTP errors
+
+Errors carry `code`, `message`, `details` and `request_id`. Match the code
+case exactly. The response includes X-Request-ID. Invalid or absent request
+IDs are replaced by a UUID. The optional incoming ID and grading key each
+accept 1–128 characters matching `[A-Za-z0-9._:-]` per character.
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `BAD_REQUEST` | Invalid schema, WAV data, identifier or prompt size |
+| 401 | `UNAUTHORIZED` | Invalid, missing or replayed signature, or Authorization header |
+| 404 | `NOT_FOUND` | Unknown path or no grading job for this account |
+| 405 | `BAD_REQUEST` | Unsupported method |
+| 409 | `CONFLICT` | Grading key reused with changed script |
+| 413 | `PAYLOAD_TOO_LARGE` | Internal HTTP body exceeds byte cap, checked before signature |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Voice upload lacks audio/wav |
+| 429 | `rate_limited` | Account limit, with Retry-After in seconds |
+| 499 | `INTERNAL_ERROR` | Chat or voice client disconnected, normally visible only in logs |
+| 500 | `INTERNAL_ERROR` | Unhandled service failure |
+| 502 | `upstream_unavailable` | Provider rejection or invalid output |
+| 503 | `service_unavailable` | Nonce store, credential or provider unavailable |
+| 504 | `upstream_timeout` | Provider or turn timeout |
+
+### Private integration
 
 Every internal HTTP request and socket upgrade requires LLM_HMAC_SECRET shared
 with the backend. Send X-Timestamp (Unix seconds within 60 seconds), X-Nonce
@@ -36,7 +78,9 @@ with the backend. Send X-Timestamp (Unix seconds within 60 seconds), X-Nonce
 session) and X-Signature (lowercase hex HMAC-SHA256 over method,
 path, timestamp, nonce, user ID and exact body joined by LF). Upgrades use GET and an
 empty body. Redis must be available to reject replays across replicas.
-Reject Authorization headers and token fields. Deploy the matching backend
+Omit Authorization headers and extra JSON fields. The body cap is 131,072
+bytes except on the voice path. Each valid nonce is reserved for 121 seconds.
+Deploy the matching backend
 signer with this change. It must derive the ID from the authenticated session.
 See [signing details](docs/internal-auth.md). The independent signing tests in
 `tests/test_signing_contract.py` exercise grading and socket requests with
@@ -46,8 +90,8 @@ nightly stack exercises the backend checkout against this service.
 The snapshot in app/contracts/openapi.json is from binaryisok/website_backend
 at a9da1aba080e432e8949b57d437400679dc58535. It publishes health, auth and
 worksheet jobs. The backend owns auth and worksheets.
-The socket and grading
-interfaces below are provisional. Keep them off public ingress until the
+The [newer YAML contract](tests/contracts/README.md) is pinned separately.
+The internal interfaces are provisional. Keep them off public ingress until the
 backend publishes their contracts. No question retrieval endpoint is available.
 
 Run Docker for the integration suite. To run the service with these routes,
@@ -62,15 +106,32 @@ contain scripts and phase outputs.
 ### Retention
 
 With private routes enabled, the worker checks hourly for a daily purge.
-PostgreSQL serializes runs across replicas. RETENTION_DAYS defaults to 90.
+PostgreSQL serializes runs across replicas. RETENTION_DAYS must be positive and defaults to 90.
 Only rows strictly older than the window expire. Transcript and TTS replay
-events expire individually. Chat messages remain. Legacy events without a
+events expire individually. Socket text deltas remain. Legacy events without a
 creation timestamp start their window at migration. Grading jobs expire
-with their scripts and phase outputs. The current API accepts text only.
+with their scripts and phase outputs. Grading accepts text only.
 The grading_pages table stores page bytes and OCR text in PostgreSQL and
 expires them by page creation time. No external object store is configured.
 Each run writes only its timestamp and counts to retention_audit in the
 same transaction. Failed page deletions retry on the next hourly check.
+
+### Private voice upload
+
+Send a signed POST to `/internal/v1/voice` with `Content-Type: audio/wav`.
+Sign the exact binary WAV body. Supply mono 16-bit PCM at 16 kHz, from one
+sample to 60 seconds, at most 1,924,096 bytes including headers. HTTP 200
+returns JSON with `transcript`, tutor `text`, `audio` (base64 mono signed
+16-bit little-endian PCM), `sample_rate_hz` (24000) and `retention`.
+The response is no-store. Decode audio once and play it without a WAV header.
+The combined reply is capped at 12,000,000 decoded bytes. Use the tutor
+socket for incremental playback.
+
+Both the HTTP reply and each socket transcript or audio event carry
+`retention.created_at` and `retention.expires_at` as ISO 8601 UTC strings.
+Expire backend copies by this deadline. Replays use the original event
+creation time and configured retention window. HTTP voice content stays
+in memory and bypasses prompt caching. Only socket events support replay.
 
 ### Tutor
 
@@ -90,7 +151,13 @@ Close 1008 covers malformed input, invalid cursors and authentication
 or heartbeat failure. Reply to ping with pong within one interval.
 
 Send type text with text or type voice with audio and include a unique
-client_message_id on either. IDs use the backend idempotency key alphabet.
+client_message_id on either. Conversation and message IDs follow the
+same 1–128 character rule as grading
+keys. A cursor must be an integer from zero through 2^63 − 1. Nonzero cursors
+must still exist for that account and conversation. The heartbeat interval is
+20 seconds and sends time out after 10 seconds. A database or runtime failure
+can close the socket with 1011. Rejection before upgrade can appear as HTTP
+403 to a network client.
 Audio is one utterance of up to 60 seconds of base64 mono signed 16-bit
 little-endian PCM at 16 kHz. Output audio is 24 kHz PCM in the same encoding.
 Transcription is followed by text deltas and sequential audio chunks.
@@ -101,7 +168,11 @@ to cancel an active turn and discard buffered playback. A disconnected
 unfinished generation ends with interrupted on resume. Resume replays output,
 and each new prompt uses only the current turn. Duplicate submissions return
 duplicate, changed payloads return conflict and overlapping turns return busy.
-These acknowledgements and heartbeats are ephemeral.
+These acknowledgements and heartbeats are ephemeral. Error data can also
+be `generation_failed` for invalid audio or an unclassified generation error.
+The base64 input field accepts 4–2,560,000 characters. The current catalog
+caps transcripts at 4,096 UTF-8 bytes and each synthesis call at 4,096
+input characters and 12,000,000 output bytes.
 
 ### Grading
 
@@ -110,6 +181,10 @@ a JSON body like `{"script":"Question 1 ... Answer ..."}` (up to 8000 UTF-8
 bytes). The 202 response contains id, kind grading and status. Poll
 GET /internal/v1/grading/{id} with the same account for the verified text
 result. A changed script under the same key returns 409.
+Scripts must be nonblank and contain no NUL. The job moves from `queued`
+to `running` and then `succeeded` or `failed`. A failure can occur in the
+first phase. Only a verified job includes `result`. Each phase output must
+be nonblank, NUL-free and at most 6,000 UTF-8 bytes.
 
 Workers lock one row per phase with SKIP LOCKED and atomically checkpoint
 locate, hunt, grade and verify. Connection loss releases the lock. Restart
@@ -117,7 +192,7 @@ resumes from the first missing output. If the ledger already recorded that
 phase without a committed output, the job fails closed for manual billing
 review. Provider and budget failures also end the job as failed.
 
-## M4 hardening
+## Runtime limits and operations
 
 Private mode also requires REDIS_URL. Both replicas must share the dedicated
 database, Redis, local /data volume and limit settings. SQLite transactions
@@ -149,6 +224,11 @@ the token hold until rollover. Fixed windows allow bursts across boundaries.
 Startup adds the admissions table to existing ledgers. Counting starts on
 deployment and prior daily charges remain in force.
 
+Chat and socket text accept 1–6,000 characters including at least one
+non-whitespace character. The complete JSON-escaped prompt plus 32 bytes
+must fit 8,192 UTF-8 bytes for tutoring or 32,768 for grading. Text output
+limits are 2,048 and 1,536 tokens respectively.
+
 POST /internal/v1/chat with `{"text":"Explain gravity"}` returns
 `{"text":"..."}`. Account rejection returns HTTP 429 with `rate_limited`,
 the request ID, and `details.metric` set to `requests_per_minute`,
@@ -176,7 +256,7 @@ budget. For daily cost reconciliation use the persistent usage ledger.
 
 ### Abandoned streams
 
-When HTTP chat receives a disconnect, it cancels generation and waits for
+When HTTP chat or voice receives a disconnect, it cancels generation and waits for
 the provider stream to close. Access logs can show 499 for that request.
 A tutor socket disconnect cancels its active turn. A matching interrupt
 keeps the socket open. Cancellation releases the concurrency slot. The
@@ -187,13 +267,13 @@ usage retain their reservations.
 
 Text, transcription and speech calls have 5-second pool and connection
 timeouts, a 15-second write timeout and a 30-second read inactivity timeout.
-The whole tutor turn or chat has 180 seconds and a grading phase has 120.
+The whole tutor turn, upload generation or chat has 180 seconds and a grading phase has 120.
 Up to three attempts cover connection failures, pool timeouts and provider
 HTTP 408, 429, 500, 502, 503 and 504. Delays use uniform jitter from zero to
 100 ms then zero to 200 ms. Read or write failures and HTTP 200 responses
 are never replayed. Check billing before retrying an ambiguous failure.
 
-| Chat HTTP | Code and socket error data | Cause |
+| Chat and voice HTTP | Code and socket error data | Cause |
 |---|---|---|
 | 502 | `upstream_unavailable` | Connection failure, invalid or incomplete output, other provider rejection |
 | 503 | `service_unavailable` | Missing credential or exhausted provider 429 or 503 |
@@ -217,7 +297,19 @@ per prompt exercise the production stream decoder. The aggregate ceiling is
 cannot measure live answer quality. See [load results](docs/load.md) and
 [operations](docs/runbook.md).
 
-## M5 release
+## Known gaps
+
+- No question retrieval, public tutor API, scanned-script upload or OCR route.
+  HTTP chat and voice are single turns without idempotency or replay.
+- The backend must enforce expiry on its copies. The service has no user
+  deletion endpoint. Purging socket audio and transcripts leaves text
+  deltas, turn digests and billing records. A purged cursor requires a new
+  replay from zero or a surviving cursor.
+- The ledger and locks require one host. Ambiguous charges require manual
+  review. The standalone smoke verifies the provider protocol with synthetic
+  data. It does not measure live transcription, speech quality or billing.
+
+## Release
 
 Run `make release-check` with Docker Compose. Main publishes the tested image
 to GHCR and smoke tests the digest. See [rollout and rollback](docs/runbook.md)
@@ -250,20 +342,3 @@ SSE through the production model adapter. No paid API key is needed.
 The runner removes its containers and volumes on exit. See
 [backend findings](docs/integration-findings.md) for the public interrupt
 and tracing limitations covered by the private socket checks.
-
-### Private voice upload
-
-Send a signed POST to `/internal/v1/voice` with `Content-Type: audio/wav`.
-Sign the exact binary WAV body. Supply mono 16-bit PCM at 16 kHz, from one
-sample to 60 seconds, at most 1,924,096 bytes including headers. HTTP 200
-returns JSON with `transcript`, tutor `text`, `audio` (base64 mono signed
-16-bit little-endian PCM), `sample_rate_hz` (24000) and `retention`.
-The response is no-store. Decode audio once and play it without a WAV header.
-The combined reply is capped at 12,000,000 decoded bytes. Use the tutor
-socket for incremental playback.
-
-Both the HTTP reply and each socket transcript or audio event carry
-`retention.created_at` and `retention.expires_at` as ISO 8601 UTC strings.
-Expire backend copies by this deadline. Replays use the original event
-creation time and configured retention window. HTTP voice content stays
-in memory and bypasses prompt caching. Only socket events support replay.
