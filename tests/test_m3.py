@@ -2,19 +2,24 @@ import asyncio
 import base64
 import json
 import os
-import subprocess
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
 import jsonschema
 import psycopg
 import pytest
+import yaml
 from fastapi.testclient import TestClient
+from redis import Redis
+from testcontainers.community.postgres import PostgresContainer
+from testcontainers.community.redis import RedisContainer
 
 from app import grading, prompts, socket_handler
+from app.cache import Cache
 from app.gateway import Gateway
 from app.ledger import Ledger
 from app.main import app, create_app
@@ -43,34 +48,19 @@ def test_contract() -> None:
 
 @pytest.fixture(scope="module")
 def postgres() -> Iterator[str]:
-    def docker(*args: str) -> str:
-        return subprocess.check_output(["docker", *args], text=True).strip()
-
-    container = docker(
-        "run",
-        "--rm",
-        "-d",
-        "-p",
-        "127.0.0.1::5432",
-        "-e",
-        "POSTGRES_HOST_AUTH_METHOD=trust",
-        "postgres:17-alpine",
-    )
-    try:
-        port = docker("port", container, "5432/tcp").split(":")[-1]
-        dsn = f"postgresql://postgres@127.0.0.1:{port}/postgres"
-        for _ in range(150):
-            try:
-                with psycopg.connect(dsn, connect_timeout=2) as db:
-                    db.execute(Path("app/schema.sql").read_text())
-                break
-            except psycopg.OperationalError:
-                time.sleep(0.1)
-        else:
-            pytest.fail("Postgres startup timeout")
+    with PostgresContainer(
+        "postgres:17-alpine", password=uuid4().hex, driver=None
+    ) as pg:
+        dsn = pg.get_connection_url()
+        with psycopg.connect(dsn) as db:
+            db.execute(Path("app/schema.sql").read_text())
         yield dsn
-    finally:
-        docker("rm", "-f", container)
+
+
+@pytest.fixture(scope="module")
+def redis_url() -> Iterator[str]:
+    with RedisContainer("redis:7-alpine") as server:
+        yield f"redis://{server.get_container_host_ip()}:{server.get_exposed_port(6379)}"
 
 
 def provider(request: httpx.Request) -> httpx.Response:
@@ -106,10 +96,13 @@ def provider(request: httpx.Request) -> httpx.Response:
 
 @pytest.fixture
 def client(
-    postgres: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    postgres: str, redis_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[TestClient]:
+    # Workers claim the oldest pending job across all owners.
+    with psycopg.connect(postgres) as db:
+        db.execute("TRUNCATE grading")
     monkeypatch.setenv("ORCHESTRATION_DSN", postgres)
-    monkeypatch.setenv("REDIS_URL", "redis://localhost")
+    monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setenv("BACKEND_URL", "https://backend.invalid")
     monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
     monkeypatch.setenv("DAILY_LIMIT_NANOS", "1000000000")
@@ -122,11 +115,15 @@ def client(
         )
         service.state.client = transport
         service.state.gateway = Gateway.from_env(transport)
+        cache = Cache(redis_url)
+        service.state.gateway.cache = cache
         http.headers.update(
             {"Authorization": f"Bearer {OWNER}", "Idempotency-Key": uuid4().hex}
         )
         yield http
-        asyncio.run(transport.aclose())
+        assert http.portal
+        http.portal.call(cache.redis.aclose)
+        http.portal.call(transport.aclose)
 
 
 def auth() -> dict[str, object]:
@@ -345,3 +342,219 @@ def test_chat(client: TestClient) -> None:
             pass
     assert client.post(path, json={"text": "Help"}).status_code == 200
     assert client.post(path, json={}).status_code == 400
+
+
+class HeldStream(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        await asyncio.sleep(10)
+
+
+def test_text_interrupt_resume(
+    client: TestClient, redis_url: str, postgres: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    original = httpx.AsyncClient.send
+
+    async def hold(
+        self: httpx.AsyncClient, request: httpx.Request, **kwargs: Any
+    ) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(200, request=request, stream=HeldStream())
+        return await original(self, request, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", hold)
+    login = auth()
+    conversation = login["conversation_id"]
+    message = str(uuid4())
+    turn = {"type": "text", "text": "help", "client_message_id": message}
+    with client.websocket_connect(WS) as ws:
+        ws.send_json(login)
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json(turn)
+        first = ws.receive_json()
+        assert first["type"] == "delta" and first["data"] == "partial"
+        ws.send_json({"type": "interrupt", "client_message_id": message})
+        end = ws.receive_json()
+        assert end == {
+            "type": "interrupted",
+            "client_message_id": message,
+            "data": "",
+            "event_id": end["event_id"],
+        }
+        assert end["event_id"] > first["event_id"]
+
+    key = f"jee:v1:session:{OWNER}:{conversation}/{message}"
+    with Redis.from_url(redis_url) as redis, psycopg.connect(postgres) as db:
+        row = db.execute(
+            "SELECT digest,terminal FROM turns WHERE owner_id=%s AND conversation=%s AND message=%s",
+            (OWNER, conversation, message),
+        ).fetchone()
+        assert row and row[1] and redis.get(key) == row[0].encode()
+        assert 0 < redis.ttl(key) <= 300
+        redis.delete(key)
+
+    with client.websocket_connect(WS) as ws:
+        ws.send_json({**login, "last_event_id": first["event_id"]})
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json() == end
+        ws.send_json(turn)
+        assert ws.receive_json() == {"type": "duplicate", "client_message_id": message}
+
+    ledger = Ledger(os.environ["LEDGER_PATH"], 10**9)
+    request_id = hashlib.sha256(
+        f"{OWNER}/{conversation}/{message}".encode()
+    ).hexdigest()
+    entry = ledger.entry(request_id)
+    assert entry.amount is None and ledger.spent(str(OWNER)) == entry.reserved > 0
+
+
+def test_topic_cache(redis_url: str) -> None:
+    async def run() -> None:
+        cache = Cache(redis_url)
+        user = uuid4().hex
+        key = cache.key("topic", user, prompts.TUTOR, "question")
+        async with cache.redis as redis:
+            expected = prompts.tutor("question")
+            assert await cache.topic(user, "question") == expected
+            assert await redis.get(key) == expected.encode()
+            assert 0 < await redis.ttl(key) <= 300
+            await redis.set(key, "cached", ex=60)
+            assert await cache.topic(user, "question") == "cached"
+            assert await cache.topic(str(OTHER), "question") == expected
+            await redis.delete(key)
+            assert await cache.topic(user, "question") == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("script", "answer"), [("2+2 = 3", 4), ("3*5 = 12", 15)])
+def test_golden_grading(client: TestClient, script: str, answer: int) -> None:
+    from app.catalog import load_catalog
+    from app.evals import GOLDEN
+
+    cases = json.loads(GOLDEN.read_text())
+    records = {
+        row["prompt"]: row
+        for phase in prompts.PHASES
+        for row in cases[phase]
+        if row["input"] == script
+    }
+    assert len(records) == 4
+
+    def replay(request: httpx.Request) -> httpx.Response:
+        row = records.pop(json.loads(request.content)["messages"][0]["content"])
+        frames = [
+            json.dumps({"choices": [{"delta": {"content": part}}]})
+            for part in row["chunks"]
+        ]
+        frames.extend([json.dumps({"choices": [], "usage": row["usage"]}), "[DONE]"])
+        return httpx.Response(
+            200, text="".join(f"data: {frame}\n\n" for frame in frames)
+        )
+
+    job = client.post(JOBS, json={"script": script}).json()["id"]
+
+    async def grade() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(replay)) as http:
+            for _ in range(4):
+                assert await grading.step(Gateway.from_env(http))
+
+    asyncio.run(grade())
+    assert not records
+    result = client.get(f"{JOBS}/{job}").json()
+    assert result["status"] == "succeeded"
+    assert result["result"] == f"0/1. Correct answer: {answer}"
+    model = load_catalog()["grading"]
+    ledger = Ledger(os.environ["LEDGER_PATH"], 10**9)
+    cost = 100 * model.input_nanos + 15 * model.output_nanos
+    for phase in prompts.PHASES:
+        entry = ledger.entry(f"grade:{job}:{phase}")
+        assert (
+            entry.user_id,
+            entry.input_tokens,
+            entry.output_tokens,
+            entry.amount,
+        ) == (str(OWNER), 100, 15, cost)
+    assert ledger.spent(str(OWNER)) == 4 * cost
+
+
+def test_backend_contract_coverage(client: TestClient) -> None:
+    """Check every service operation, explicitly accounting for private wire differences."""
+    upstream = yaml.safe_load(Path("tests/contracts/openapi.contract.yaml").read_text())
+    schemas = upstream["components"]["schemas"]
+    local = create_app(True).openapi()
+    health = "/v1/health"
+    chat = "/internal/v1/chat"
+    status = JOBS + "/{id}"
+    cases = {
+        ("get", health): (None, 200),
+        ("post", chat): ({"text": "help"}, 200),
+        ("post", JOBS): ({"script": "answer"}, 202),
+        ("get", status): (None, 200),
+    }
+    assert {
+        (method, path) for path, ops in local["paths"].items() for method in ops
+    } == set(cases)
+    job_id = ""
+    for (method, path), (body, code) in cases.items():
+        operation = local["paths"][path][method]
+        url = path.replace("{id}", job_id)
+        response = client.request(method, url, json=body)
+        assert response.status_code == code
+        payload = response.json()
+        schema = operation["responses"][str(code)]["content"]["application/json"][
+            "schema"
+        ]
+        jsonschema.validate(payload, {**schema, "components": local["components"]})
+        if body:
+            request_schema = operation["requestBody"]["content"]["application/json"][
+                "schema"
+            ]
+            jsonschema.validate(
+                body, {**request_schema, "components": local["components"]}
+            )
+        if path == health:
+            assert upstream["paths"]["/healthz"]["get"]["operationId"] == "getHealth"
+            jsonschema.validate(
+                payload["status"], schemas["Health"]["properties"]["status"]
+            )
+            assert payload == {"status": "ok"}
+            error = client.post(url)
+            assert error.status_code == 405
+            expected = "BAD_REQUEST"
+        else:
+            error = client.request(
+                method, url, json=body, headers={"Authorization": ""}
+            )
+            assert error.status_code == 401
+            expected = "UNAUTHORIZED"
+            if path == chat:
+                text = schemas["WsText"]["properties"]["text"]
+                assert body
+                jsonschema.validate(body["text"], text)
+                jsonschema.validate(payload["text"], text)
+                assert payload == {"text": "One.Two."}
+            else:
+                jsonschema.validate(
+                    payload["id"],
+                    schemas["Job"]["properties"]["id"],
+                    format_checker=jsonschema.FormatChecker(),
+                )
+                jsonschema.validate(payload["status"], schemas["JobStatus"])
+                if path == JOBS:
+                    job_id = payload["id"]
+                assert payload == {"id": job_id, "kind": "grading", "status": "queued"}
+        envelope = error.json()
+        assert envelope["request_id"] == error.headers["x-request-id"]
+        jsonschema.validate(envelope, SPEC["components"]["schemas"]["ApiError"])
+        # Only code vocabulary differs from the public envelope.
+        assert envelope["code"] == expected
+        public_code = {"BAD_REQUEST": "bad_request", "UNAUTHORIZED": "unauthenticated"}[
+            expected
+        ]
+        jsonschema.validate(
+            {**envelope, "code": public_code},
+            {**schemas["Error"], "components": upstream["components"]},
+        )

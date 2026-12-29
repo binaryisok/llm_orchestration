@@ -23,6 +23,7 @@ dev = [
     "types-pyyaml",
     "jsonschema>=4.26.0",
     "types-jsonschema>=4.26.0.20261224",
+    "testcontainers[postgres,redis]>=4.16.0",
 ]
 
 [tool.mypy]

@@ -23,3 +23,16 @@ LEDGER_PATH to isolated test resources and run in separate shells on Linux.
 uv run --locked uvicorn load.server:app --port 18181 --workers 2 --no-access-log
 docker run --rm -i --network host grafana/k6:2.4.0 run --quiet - <load/tutor.js
 ```
+
+## Chat alone
+
+On 2026-12-29 the chat-only run measured **92.75 ms p95** against the
+150 ms threshold. All 1,798 requests returned HTTP 200 and the expected
+answer (59.72 requests/s, median 16.26 ms, maximum 1.19 s). This measures
+k6 HTTP request duration with the same loopback setup and simulated
+dependencies described above. The run overlapped local test activity.
+Use the same server command and run the following in the second shell.
+
+```sh
+docker run --rm -i --network host grafana/k6:2.4.0 run --quiet - <load/chat.js
+```
