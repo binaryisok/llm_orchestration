@@ -11,8 +11,10 @@ against local OpenAPI and check shared constraints against the YAML.
 * POST /internal/v1/grading and GET /internal/v1/grading/{id} share job ID
   and status constraints. Private jobs lack public timestamps and use a
   different kind. The YAML has no matching private submission operation.
-* Errors use the older pinned code vocabulary. Tests check the wire code
-  before translating it for public envelope validation.
+* Legacy errors use the older pinned code vocabulary. Tests check those
+  wire codes before translating them for public envelope validation.
+  Chat 429, 502, 503 and 504 and private Redis 503 use the YAML vocabulary
+  directly. The generated OpenAPI declares these responses by status.
 * The internal socket uses conversation_id and integer event cursors.
   Its replay tests exercise the private protocol described in the root README.
 

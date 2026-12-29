@@ -70,7 +70,13 @@ same transaction. Failed page deletions retry on the next hourly check.
 
 ### Tutor
 
-Connect to /internal/v2/tutor. Send JSON text within five seconds.
+Connect to /internal/v2/tutor with a signed upgrade. The server verifies
+HMAC before accepting. Send one JSON text setup message within five seconds,
+at most 4,096 UTF-8 bytes. A ping or invalid first message ends setup.
+Subsequent messages may use up to 2,600,000 UTF-8 bytes each. Close 1009
+means oversized input. Keep the Uvicorn transport cap shown above to bound
+buffering before the application sees a complete message.
+
 The first frame has type auth, version 2,
 conversation_id and optional integer last_event_id (default 0).
 Expect ready with version and heartbeat_seconds followed by persisted
@@ -109,11 +115,69 @@ review. Provider and budget failures also end the job as failed.
 
 ## M4 hardening
 
-Private mode also requires REDIS_URL. Use the same dedicated database, Redis,
-USER_CONCURRENCY (default 2) and local /data volume on both replicas.
-POST /internal/v1/chat with `{"text":"Explain gravity"}`
-returns `{"text":"..."}`. Chat returns 429 on budget rejection. A slot
-covers one tutor turn including audio or one grading phase.
+Private mode also requires REDIS_URL. Both replicas must share the dedicated
+database, Redis, local /data volume and limit settings. SQLite transactions
+and file locks coordinate processes on **one host**. Deploy all replicas
+together. Separate hosts or volumes would give accounts independent limits.
+
+### Account limits
+
+| Environment variable | Default | Per authenticated account |
+|---|---:|---|
+| USER_REQUESTS_PER_MINUTE | 60 | Model calls admitted in a fixed UTC minute |
+| USER_TOKENS_PER_MINUTE | 100000 | Text input and output tokens in that minute |
+| DAILY_LIMIT_NANOS | Required | Spend in USD nanodollars per UTC day |
+| USER_CONCURRENCY | 2 | Simultaneous tutor turns including audio, chat calls and grading phases combined |
+| USER_STREAM_LIMIT | 2 | Open tutor sockets including setup, replay and idle time |
+
+Set integer values. Concurrency and socket limits must be positive. A zero
+budget blocks calls consuming that resource. Each grading phase, transcription,
+text completion and speech synthesis call counts as one logical request.
+Transport retries share its reservation. Audio uses seconds or characters
+for cost and consumes no text tokens. A voice turn may hit a limit partway
+through. The separate socket limit returns close 1013 on saturation.
+
+Text admission holds the route's maximum input plus maximum output from
+models.yaml, currently 10,240 tokens for tutor and 34,304 for grading.
+A lower minute budget blocks that route even for a short prompt. Reported
+usage replaces the hold in its original minute. Interrupted calls retain
+the token hold until rollover. Fixed windows allow bursts across boundaries.
+Startup adds the admissions table to existing ledgers. Counting starts on
+deployment and prior daily charges remain in force.
+
+POST /internal/v1/chat with `{"text":"Explain gravity"}` returns
+`{"text":"..."}`. Account rejection returns HTTP 429 with `rate_limited`,
+the request ID, and `details.metric` set to `requests_per_minute`,
+`tokens_per_minute`, `daily_nanos` or `concurrency`. Retry-After gives
+seconds to the next minute or UTC midnight, or one second for busy slots.
+Sign retries with a new nonce. Socket turns report a terminal error with
+`data` set to `rate_limited`. Grading admission happens asynchronously
+per phase. Busy phases wait and exhausted budgets fail the job.
+
+### Provider failures
+
+Text, transcription and speech calls have 5-second pool and connection
+timeouts, a 15-second write timeout and a 30-second read inactivity timeout.
+The whole tutor turn or chat has 180 seconds and a grading phase has 120.
+Up to three attempts cover connection failures, pool timeouts and provider
+HTTP 408, 429, 500, 502, 503 and 504. Delays use uniform jitter from zero to
+100 ms then zero to 200 ms. Read or write failures and HTTP 200 responses
+are never replayed. Check billing before retrying an ambiguous failure.
+
+| Chat HTTP | Code and socket error data | Cause |
+|---|---|---|
+| 502 | `upstream_unavailable` | Connection failure, invalid or incomplete output, other provider rejection |
+| 503 | `service_unavailable` | Missing credential or exhausted provider 429 or 503 |
+| 504 | `upstream_timeout` | Timeout or exhausted provider 408 or 504 |
+
+These responses and account limits use the lower-case codes in the
+[pinned backend contract](tests/contracts/README.md). Private HTTP nonce
+verification also returns 503 when Redis is unavailable. Other legacy
+errors retain the older uppercase vocabulary. The generated private
+OpenAPI describes the status-specific envelopes. Provider bodies stay
+out of errors. Tests use simulated providers and real Redis and PostgreSQL.
+
+### Offline evaluation
 
 Run `uv run --locked python -m app.evals` from the repo root. CI gates every
 build on the same offline replay. Review rendered prompts in evals/golden.json

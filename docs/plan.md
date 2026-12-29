@@ -1,10 +1,25 @@
 # JEE model orchestration
 ## Hardening status
 
-1. Implemented shared per-account minute budgets and HTTP 429 retry hints.
-2. Implemented one 4 KiB setup frame, 2,600,000-byte messages and shared socket slots.
-3. Implemented explicit provider timeouts, jittered pre-acceptance retries and mapped errors for text and audio.
-4. Pending operator documentation and final verification.
+Completed on main, 2026-12-29. See [account limits](../README.md#account-limits)
+and [provider failures](../README.md#provider-failures) for deployment settings.
+
+1. `dbc64bd` adds atomic request and token budgets to the daily ledger,
+   with HTTP 429, metric and Retry-After. Tests cover settlement, rollover,
+   replica visibility, isolation and signed chat responses.
+2. `9dedeff` limits sockets per account across processes and permits one
+   4 KiB setup frame after HMAC verification. Subsequent messages have a
+   2,600,000-byte cap. Tests cover boundaries, rejection and slot release.
+3. `0166bc3` shares explicit timeouts, bounded jittered retries and error
+   codes across text and audio. Tests cover provider failures, terminal
+   socket events, contract envelopes and interrupted output.
+4. Updated operator, contract and benchmark documentation. The verification
+   gate is `make check` (74 tests) plus CI release and image smoke checks.
+
+Keep replicas on one shared local volume with identical settings. The
+fixed minute counters start at deployment. Review route maxima before
+lowering budgets and reconcile ambiguous charges manually. Provider tests
+use HTTP doubles. No live billing or multi-host rollout is covered.
 
 ## M3 scope update
 

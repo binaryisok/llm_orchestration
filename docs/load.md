@@ -18,6 +18,9 @@ external network delays and telemetry export. Repeated questions warm Redis.
 Use disposable empty databases. The benchmark trusts synthetic identities
 and writes events. Keep it on loopback. Set ORCHESTRATION_DSN, REDIS_URL and
 LEDGER_PATH to isolated test resources and export the same disposable LLM_HMAC_SECRET in both shells.
+The recorded runs predate per-minute budgets. For this isolated benchmark
+only, set `USER_REQUESTS_PER_MINUTE=10000` in the server shell so repeated
+requests by the same virtual user can measure latency without hitting 429.
 
 ```sh
 uv run --locked uvicorn load.server:app --ws-max-size 2600000 --port 18181 --workers 2 --no-access-log
