@@ -9,6 +9,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from psycopg.types.json import Jsonb
 
+from app import prompts
 from app.catalog import NoAllowedModel
 from app.ledger import BudgetExceeded, Busy
 from app.pipeline import (
@@ -258,7 +259,12 @@ class Session:
 
 @router.websocket("/internal/v2/tutor")
 async def socket(ws: WebSocket) -> None:
-    await ws.accept()
+    await ws.accept(
+        headers=[
+            (b"x-prompt-version", prompts.TUTOR.version.encode()),
+            (b"x-voice-prompt-version", prompts.VOICE.version.encode()),
+        ]
+    )
     try:
         owner = ws.state.owner
         with ws.app.state.gateway.stream_slot(str(owner)):

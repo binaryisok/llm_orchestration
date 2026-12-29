@@ -325,7 +325,7 @@ def test_topic_cache(redis_url: str) -> None:
     async def run() -> None:
         cache = Cache(redis_url)
         user = uuid4().hex
-        key = cache.key("topic", user, prompts.TUTOR, "question")
+        key = cache.key("topic", user, prompts.TUTOR.version, "question")
         async with cache.redis as redis:
             expected = prompts.tutor("question")
             assert await cache.topic(user, "question") == expected

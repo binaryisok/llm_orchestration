@@ -152,3 +152,29 @@ def test_no_fallback_after_dispatch(
         advanced.input_nanos * advanced.max_input_tokens
         + advanced.output_nanos * advanced.max_output_tokens
     )
+
+
+def test_prompt_versions(client: TestClient) -> None:
+    assert prompts.VOICE.render("help") != prompts.tutor("help")
+    assert (
+        client.post(CHAT, json={"text": "help"}).headers["x-prompt-version"]
+        == "tutor-v1"
+    )
+    with client.websocket_connect(WS) as ws:
+        headers = dict(cast(list[tuple[bytes, bytes]], ws.extra_headers))
+        assert headers[b"x-prompt-version"] == b"tutor-v1"
+        assert headers[b"x-voice-prompt-version"] == b"voice-v1"
+        ws.send_json(auth())
+        assert ws.receive_json()["type"] == "ready"
+    job = client.post(JOBS, json={"script": "2"})
+    assert job.headers["x-prompt-version"] == "grading-v1"
+    assert (
+        client.get(JOBS + "/" + job.json()["id"]).headers["x-prompt-version"]
+        == "grading-v1"
+    )
+    for path in (CHAT, JOBS, JOBS + "/{id}", "/internal/v1/voice"):
+        operation = cast(FastAPI, client.app).openapi()["paths"][path]
+        response = next(iter(operation.values()))["responses"][
+            "202" if path == JOBS else "200"
+        ]
+        assert "X-Prompt-Version" in response["headers"]

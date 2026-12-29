@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+from app import prompts
 from app.chat import run_turn
 from app.internal import VOICE_PATH, WAV_LIMIT
 from app.pipeline import Frame, Voice, generate
@@ -69,6 +70,7 @@ async def voice(request: Request, response: Response) -> VoiceReply:
     turn = Voice(
         type="voice", client_message_id=key, audio=read_audio(await request.body())
     )
+    request.state.prompt_version = prompts.VOICE.version
     gateway = request.app.state.gateway.for_tier(
         request.state.tier, "tutor", "transcribe", "speak"
     )

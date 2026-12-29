@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.drain import Drain
 from app.gateway import Gateway
 from app.ledger import Busy
-from app.prompts import PHASES, examiner
+from app.prompts import GRADING, PHASES, examiner
 from app.service import connect
 from app.tracing import current, tracer
 
@@ -50,16 +50,16 @@ async def submit(
     async with await connect() as db:
         row = await (
             await db.execute(
-                """INSERT INTO grading(id,owner_id,idem,script,model_tier) VALUES (%s,%s,%s,%s,%s)
+                """INSERT INTO grading(id,owner_id,idem,script,model_tier,prompt_version) VALUES (%s,%s,%s,%s,%s,%s)
         ON CONFLICT(owner_id,idem) DO NOTHING
-        RETURNING id,status,outputs->>'verify'""",
-                (uuid4(), owner, idempotency_key, body.script, tier),
+        RETURNING id,status,outputs->>'verify',prompt_version""",
+                (uuid4(), owner, idempotency_key, body.script, tier, GRADING),
             )
         ).fetchone()
         if not row:
             row = await (
                 await db.execute(
-                    "SELECT id,status,outputs->>'verify' FROM grading WHERE owner_id=%s AND idem=%s AND script=%s AND COALESCE(model_tier,%s)=%s",
+                    "SELECT id,status,outputs->>'verify',prompt_version FROM grading WHERE owner_id=%s AND idem=%s AND script=%s AND COALESCE(model_tier,%s)=%s",
                     (
                         owner,
                         idempotency_key,
@@ -71,6 +71,7 @@ async def submit(
             ).fetchone()
         if not row:
             raise HTTPException(409)
+        request.state.prompt_version = row[3]
         return Job(id=row[0], status=row[1], result=row[2])
 
 
@@ -80,12 +81,13 @@ async def status(request: Request, id: UUID) -> Job:
     async with await connect() as db:
         row = await (
             await db.execute(
-                "SELECT status,outputs->>'verify' FROM grading WHERE owner_id=%s AND id=%s",
+                "SELECT status,outputs->>'verify',prompt_version FROM grading WHERE owner_id=%s AND id=%s",
                 (owner, id),
             )
         ).fetchone()
         if not row:
             raise HTTPException(404)
+        request.state.prompt_version = row[2]
         return Job(id=id, status=row[0], result=row[1])
 
 
@@ -93,16 +95,16 @@ async def step(gateway: Gateway) -> bool:
     # One row lock per phase. A lost connection rolls back only this step.
     async with await connect() as db, db.transaction():
         row = await (
-            await db.execute("""SELECT id,owner_id,script,outputs,model_tier FROM grading
+            await db.execute("""SELECT id,owner_id,script,outputs,model_tier,prompt_version FROM grading
          WHERE status IN ('queued','running') ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 1""")
         ).fetchone()
         if not row:
             return False
-        job, owner, script, outputs, tier = row
+        job, owner, script, outputs, tier, version = row
         phase = next(p for p in PHASES if p not in outputs)
-        prompt = examiner(phase, script, outputs)
         token = current.set(str(job))
         try:
+            prompt = examiner(phase, script, outputs, version)
             with (
                 gateway.slot(str(owner)),
                 tracer.start_as_current_span(

@@ -74,16 +74,17 @@ async def generate(
             yield "transcript", question
         else:
             question = turn.text
+        template = prompts.VOICE if isinstance(turn, Voice) else prompts.TUTOR
         prompt = (
             await gateway.cache.topic(user, question)
             if gateway.cache and isinstance(turn, Text)
-            else prompts.tutor(question)
+            else template.render(question)
         )
         pending = ""
         index = 0
         async with aclosing(
             gateway.admitted_stream(
-                user_id=user, request_id=key, route="tutor", prompt=prompt
+                user_id=user, request_id=key, route=template.route, prompt=prompt
             )
         ) as stream:
             async for delta in stream:

@@ -61,6 +61,10 @@ class Tracing:
             nonlocal outcome
             if message["type"] == "http.response.start":
                 outcome = str(message["status"])
+                if message["status"] < 300 and (
+                    version := scope["state"].get("prompt_version")
+                ):
+                    MutableHeaders(scope=message)["x-prompt-version"] = version
             elif message["type"] == "websocket.accept":
                 outcome = "accepted"
             elif message["type"] == "websocket.close":

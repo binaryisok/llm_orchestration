@@ -113,6 +113,7 @@ async def evaluate(report: Path, tier: str | None = None, path: Path = GOLDEN) -
                 "provider": "fake",
                 "tier": tier,
                 "model": model.name,
+                "prompt_version": prompts.TUTOR.version,
                 "passed": passed,
                 "cases": results,
             },

@@ -34,7 +34,7 @@ class Cache:
             pass
 
     async def topic(self, user: str, question: str) -> str:
-        key = self.key("topic", user, prompts.TUTOR, question)
+        key = self.key("topic", user, prompts.TUTOR.version, question)
         if hit := await self.get(key):
             return hit
         prompt = prompts.tutor(question)

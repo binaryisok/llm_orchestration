@@ -42,9 +42,9 @@ def test_replicas() -> None:
             await a.put("session", "digest")
             assert await b.get("session") == "digest"
             assert await b.topic("u", "q") == prompts.tutor("q")
-            key = a.key("topic", "u", prompts.TUTOR, "q")
+            key = a.key("topic", "u", prompts.TUTOR.version, "q")
             assert await a.get(key) == prompts.tutor("q")
-            assert await a.get(a.key("topic", "v", prompts.TUTOR, "q")) is None
+            assert await a.get(a.key("topic", "v", prompts.TUTOR.version, "q")) is None
             assert 0 < await a.redis.ttl(key) <= 300
             await a.redis.aclose()
             await b.redis.aclose()

@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
+from app import prompts
 from app.pipeline import Frame, Text, generate
 from app.provider import ProviderError
 
@@ -25,6 +26,7 @@ async def _disconnect(request: Request) -> None:
 
 @router.post("/internal/v1/chat")
 async def chat(request: Request, body: Chat) -> dict[str, str]:
+    request.state.prompt_version = prompts.TUTOR.version
     gateway = request.app.state.gateway.for_tier(
         getattr(request.state, "tier", None), "tutor"
     )

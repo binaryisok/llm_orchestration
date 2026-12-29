@@ -40,6 +40,15 @@ class ContractApp(FastAPI):
                         }
                     ]
                     responses = operation["responses"]
+                    if path.startswith("/internal/v1/grading") or path in (
+                        "/internal/v1/chat",
+                        "/internal/v1/voice",
+                    ):
+                        for status_code, response in responses.items():
+                            if status_code.startswith("2"):
+                                response.setdefault("headers", {})[
+                                    "X-Prompt-Version"
+                                ] = {"schema": {"type": "string"}, "required": True}
                     schema = components["schemas"]["ApiError"]
                     # Nonce verification can fail with 503 on any private route.
                     codes = {503: ERROR_CODES[503]}

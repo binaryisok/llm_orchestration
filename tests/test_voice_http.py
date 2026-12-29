@@ -23,6 +23,7 @@ def test_upload(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RETENTION_DAYS", "7")
     r = client.post(VOICE_PATH, content=recording(960000), headers=HEADERS)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert r.headers["x-prompt-version"] == "voice-v1"
     body = r.json()
     tags = body["retention"]
     assert datetime.fromisoformat(tags["expires_at"]) - datetime.fromisoformat(

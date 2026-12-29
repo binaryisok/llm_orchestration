@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS grading (
  UNIQUE(owner_id,idem)
 );
 ALTER TABLE grading ADD COLUMN IF NOT EXISTS model_tier text;
+ALTER TABLE grading ADD COLUMN IF NOT EXISTS prompt_version text NOT NULL DEFAULT 'grading-v1';
 CREATE INDEX IF NOT EXISTS grading_pending ON grading(created)
  WHERE status IN ('queued','running');
 CREATE TABLE IF NOT EXISTS turns (
