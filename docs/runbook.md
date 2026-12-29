@@ -48,7 +48,7 @@ opening traffic. Keep one host with local file locking until ledger migration.
 
 Every main push runs replay, repository checks, container probes and an
 isolated two-replica smoke test before publishing
-`ghcr.io/binaryisok/llm_orchestration:<full-commit-sha>`. CI pulls the
+`ghcr.io/binaryisok/llm-orchestration:<full-commit-sha>`. CI pulls the
 published image and repeats the deployment smoke by digest. Require the
 eval and test checks in branch protection. Never promote a failed run.
 Use `make release-check` locally with Docker Compose v2 or later.

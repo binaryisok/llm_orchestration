@@ -7,7 +7,7 @@ check:
 	uv run --no-sync pytest -q
 
 smoke:
-	docker build -t jee-models .
+	docker build --provenance=false -t jee-models .
 	@set -e; id=$$(docker run -d jee-models); \
 	trap 'docker rm -f "$$id" >/dev/null' EXIT; \
 	docker exec "$$id" python -c 'import time,json,urllib.request as u; time.sleep(3); assert json.load(u.urlopen("http://localhost:8000/v1/health",timeout=5)) == {"status":"ok"}'
