@@ -13,13 +13,28 @@ and [provider failures](../README.md#provider-failures) for deployment settings.
 3. `0166bc3` shares explicit timeouts, bounded jittered retries and error
    codes across text and audio. Tests cover provider failures, terminal
    socket events, contract envelopes and interrupted output.
-4. Updated operator, contract and benchmark documentation. The verification
-   gate is `make check` (74 tests) plus CI release and image smoke checks.
+4. Updated operator, contract and benchmark documentation.
+
+## Follow-up verification and usage reporting
+
+1. `145035b` exercises the shared transport over loopback HTTP. A stalled
+   200 times out without replay. Repeated 502 responses stop at three calls.
+2. `b6a685c` monitors HTTP chat disconnects. Tests check provider closure,
+   slot release and retained spend on disconnect and task cancellation.
+3. `10743a1` pins the backend signing format independently of the test
+   client helper, including raw UTF-8 bytes, empty GET bodies, header
+   cardinality, timestamp boundaries and replay rejection. Run the nightly
+   stack to check compatibility with the actual backend signer.
+4. `739a11d` exposes [account usage](../README.md#account-usage) from the
+   admission query. Tests cover signed access, isolation, pending holds,
+   settlement and rollover.
+5. The README documents signing, disconnects and usage. Run `make check`
+   (81 tests) and require green CI release and image smoke checks.
 
 Keep replicas on one shared local volume with identical settings. The
 fixed minute counters start at deployment. Review route maxima before
 lowering budgets and reconcile ambiguous charges manually. Provider tests
-use HTTP doubles. No live billing or multi-host rollout is covered.
+use HTTP doubles and a loopback server. No live billing or multi-host rollout is covered.
 
 ## M3 scope update
 

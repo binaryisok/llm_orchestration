@@ -38,6 +38,10 @@ path, timestamp, nonce, user ID and exact body joined by LF). Upgrades use GET a
 empty body. Redis must be available to reject replays across replicas.
 Reject Authorization headers and token fields. Deploy the matching backend
 signer with this change. It must derive the ID from the authenticated session.
+See [signing details](docs/internal-auth.md). The independent signing tests in
+`tests/test_signing_contract.py` exercise grading and socket requests with
+real Redis, including both 60-second boundaries and nonce replay. The
+nightly stack exercises the backend checkout against this service.
 
 The snapshot in app/contracts/openapi.json is from binaryisok/website_backend
 at a9da1aba080e432e8949b57d437400679dc58535. It publishes health, auth and
@@ -153,6 +157,31 @@ seconds to the next minute or UTC midnight, or one second for busy slots.
 Sign retries with a new nonce. Socket turns report a terminal error with
 `data` set to `rate_limited`. Grading admission happens asynchronously
 per phase. Busy phases wait and exhausted budgets fail the job.
+
+### Account usage
+
+Send a signed `GET /internal/v1/usage` with an empty body and a fresh nonce.
+The verified X-User-ID selects the account. No account parameter is needed.
+A successful response has HTTP 200 and `Cache-Control: no-store`.
+
+```json
+{"requests":2,"tokens":19,"request_limit":60,"token_limit":100000,"resets_at":1800000060}
+```
+
+The counts and limits apply to the current fixed UTC minute. `resets_at`
+is the next minute boundary in Unix seconds. The limiter includes pending
+text reservations in `tokens`, so this number can fall after settlement.
+Audio calls count toward `requests` only. Reading usage consumes no model
+budget. For daily cost reconciliation use the persistent usage ledger.
+
+### Abandoned streams
+
+When HTTP chat receives a disconnect, it cancels generation and waits for
+the provider stream to close. Access logs can show 499 for that request.
+A tutor socket disconnect cancels its active turn. A matching interrupt
+keeps the socket open. Cancellation releases the concurrency slot. The
+provider may charge for work already dispatched, so calls without final
+usage retain their reservations.
 
 ### Provider failures
 
