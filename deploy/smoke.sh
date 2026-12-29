@@ -14,7 +14,8 @@ trap 'stack down -v' EXIT
 stack up -d --wait --wait-timeout 90
 for service in tutor-a tutor-b; do
   base="http://$(stack port "$service" 8000)"
-  curl -fsS "$base/v1/health" | grep -q '"status":"ok"'
+  curl -fsS -H "x-request-id: $project-$service" "$base/v1/health" | grep -q '"status":"ok"'
+  stack logs --no-color "$service" | grep -F "INFO request_id=$project-$service method=GET route=/v1/health outcome=200"
   code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
     -d '{"text":"hello"}' "$base/internal/v1/chat")
   test "$code" = 401

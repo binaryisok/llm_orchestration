@@ -1,5 +1,7 @@
+import logging
 import os
 import re
+import sys
 from contextvars import ContextVar
 from uuid import uuid4
 
@@ -11,6 +13,13 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+access = logging.getLogger("orchestration.access")
+access.setLevel(logging.INFO)
+access.propagate = False
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+access.addHandler(handler)
 
 provider = TracerProvider()
 if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or os.getenv(
@@ -42,7 +51,16 @@ class Tracing:
         scope.setdefault("state", {})["request_id"] = rid
         token = current.set(rid)
 
+        outcome = "incomplete"
+
         async def respond(message: Message) -> None:
+            nonlocal outcome
+            if message["type"] == "http.response.start":
+                outcome = str(message["status"])
+            elif message["type"] == "websocket.accept":
+                outcome = "accepted"
+            elif message["type"] == "websocket.close":
+                outcome = str(message.get("code", 1000))
             if message["type"] in ("http.response.start", "websocket.accept"):
                 MutableHeaders(scope=message)["x-request-id"] = rid
             if message.get("status", 0) >= 500:
@@ -60,5 +78,19 @@ class Tracing:
                 await self.app(scope, receive, respond)
                 if route := scope.get("route"):
                     span.set_attribute("http.route", route.path)
+        except Exception:
+            outcome = (
+                "500"
+                if outcome == "incomplete" and scope["type"] == "http"
+                else "error"
+            )
+            raise
         finally:
             current.reset(token)
+            access.info(
+                "request_id=%s method=%s route=%s outcome=%s",
+                rid,
+                scope.get("method", "websocket"),
+                getattr(scope.get("route"), "path", "unmatched"),
+                outcome,
+            )
