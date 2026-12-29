@@ -1,0 +1,138 @@
+"""Single-host usage ledger. All money is in integer nanodollars."""
+
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+
+class BudgetExceeded(Exception):
+    """A new reservation would exceed the user's UTC daily allowance."""
+
+
+class DuplicateRequest(Exception):
+    """The request ID is already in use, possibly by an unfinished call."""
+
+
+@dataclass(frozen=True)
+class Entry:
+    request_id: str
+    user_id: str
+    model: str
+    day: str
+    reserved: int
+    input_tokens: int | None
+    output_tokens: int | None
+    amount: int | None
+
+
+def _utc_day() -> date:
+    return datetime.now(UTC).date()
+
+
+def _validate(value: int) -> None:
+    if type(value) is not int or not 0 <= value < 2**63:
+        raise ValueError("expected a nonnegative SQLite integer")
+
+
+def _spent(db: sqlite3.Connection, user_id: str, day: str) -> int:
+    row = db.execute(
+        """SELECT COALESCE(SUM(COALESCE(amount, reserved)), 0)
+           FROM usage WHERE user_id = ? AND day = ?""",
+        (user_id, day),
+    ).fetchone()
+    return int(row[0])
+
+
+class Ledger:
+    def __init__(
+        self,
+        path: str | Path,
+        daily_limit: int,
+        *,
+        today: Callable[[], date] = _utc_day,
+    ) -> None:
+        _validate(daily_limit)
+        if str(path) in ("", ":memory:"):
+            raise ValueError("a persistent database path is required")
+        self._path = Path(path).absolute()
+        self._limit = daily_limit
+        self._today = today
+        with closing(sqlite3.connect(self._path)) as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS usage (
+                    request_id TEXT PRIMARY KEY NOT NULL,
+                    user_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    reserved INTEGER NOT NULL CHECK(reserved > 0),
+                    input_tokens INTEGER CHECK(input_tokens >= 0),
+                    output_tokens INTEGER CHECK(output_tokens >= 0),
+                    amount INTEGER CHECK(amount >= 0)
+                );
+                CREATE INDEX IF NOT EXISTS usage_user_day ON usage(user_id, day);
+            """)
+
+    def reserve(self, user_id: str, request_id: str, model: str, amount: int) -> None:
+        """Commit before dispatch. Never release a hold on an ambiguous failure."""
+        _validate(amount)
+        if amount == 0 or not all(s.strip() for s in (user_id, request_id, model)):
+            raise ValueError("positive amount and nonempty identifiers required")
+        with closing(sqlite3.connect(self._path)) as db, db:
+            # Serialize admission across threads and processes before reading spend.
+            db.execute("BEGIN IMMEDIATE")
+            day = self._today().isoformat()
+            if db.execute(
+                "SELECT 1 FROM usage WHERE request_id = ?", (request_id,)
+            ).fetchone():
+                raise DuplicateRequest
+            if _spent(db, user_id, day) + amount > self._limit:
+                raise BudgetExceeded
+            db.execute(
+                """INSERT INTO usage (request_id, user_id, model, day, reserved)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (request_id, user_id, model, day, amount),
+            )
+
+    def settle(
+        self, request_id: str, input_tokens: int, output_tokens: int, amount: int
+    ) -> None:
+        """Record observed spend on the reservation day, even for overruns."""
+        values = (input_tokens, output_tokens, amount)
+        for value in values:
+            _validate(value)
+        with closing(sqlite3.connect(self._path)) as db, db:
+            updated = db.execute(
+                """UPDATE usage SET input_tokens = ?, output_tokens = ?, amount = ?
+                   WHERE request_id = ? AND amount IS NULL""",
+                (*values, request_id),
+            )
+            if updated.rowcount == 0:
+                row = db.execute(
+                    """SELECT input_tokens, output_tokens, amount FROM usage
+                       WHERE request_id = ?""",
+                    (request_id,),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(request_id)
+                if row != values:
+                    raise ValueError("conflicting settlement")
+
+    def spent(self, user_id: str) -> int:
+        """Today's spend including pending reservations."""
+        with closing(sqlite3.connect(self._path)) as db:
+            return _spent(db, user_id, self._today().isoformat())
+
+    def entry(self, request_id: str) -> Entry:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                """SELECT request_id, user_id, model, day, reserved,
+                          input_tokens, output_tokens, amount
+                   FROM usage WHERE request_id = ?""",
+                (request_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(request_id)
+            return Entry(*row)
