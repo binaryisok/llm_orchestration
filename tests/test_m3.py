@@ -401,6 +401,7 @@ def test_backend_contract_coverage(client: TestClient) -> None:
     status = JOBS + "/{id}"
     cases = {
         ("get", health): (None, 200),
+        ("get", "/internal/v1/usage"): (None, 200),
         ("post", chat): ({"text": "help"}, 200),
         ("post", JOBS): ({"script": "answer"}, 202),
         ("get", status): (None, 200),
@@ -439,7 +440,9 @@ def test_backend_contract_coverage(client: TestClient) -> None:
             error = client.request(method, url, json=body, headers={"X-User-ID": ""})
             assert error.status_code == 401
             expected = "UNAUTHORIZED"
-            if path == chat:
+            if path == "/internal/v1/usage":
+                assert payload["requests"] == payload["tokens"] == 0
+            elif path == chat:
                 text = schemas["WsText"]["properties"]["text"]
                 assert body
                 jsonschema.validate(body["text"], text)
@@ -511,3 +514,37 @@ def test_chat_budget(client: TestClient, metric: str, maximum: int) -> None:
     assert response.json()["details"] == {"metric": metric}
     assert 1 <= int(response.headers["retry-after"]) <= maximum
     assert Ledger(os.environ["LEDGER_PATH"], 10**9).spent(str(OWNER)) == 0
+
+
+def test_account_usage(client: TestClient, tmp_path: Path) -> None:
+    now = 119
+    ledger = Ledger(tmp_path / "usage.sqlite", 10**9, clock=lambda: now)
+    gateway: Gateway = client.app.state.gateway  # type: ignore[attr-defined]
+    gateway._ledger = ledger
+    path = "/internal/v1/usage"
+    ledger.reserve(str(OWNER), "pending", "text", 100, 50)
+    response = client.get(path)
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "requests": 1,
+        "tokens": 50,
+        "request_limit": 60,
+        "token_limit": 100000,
+        "resets_at": 120,
+    }
+    ledger.settle("pending", 4, 3, 10)
+    assert client.post("/internal/v1/chat", json={"text": "help"}).status_code == 200
+    assert client.get(path).json() == {**response.json(), "requests": 2, "tokens": 19}
+    assert (
+        client.get(
+            path + "?user_id=" + str(OWNER), headers={"X-User-ID": str(OTHER)}
+        ).json()["requests"]
+        == 0
+    )
+    now = 120
+    assert client.get(path).json() == {
+        **response.json(),
+        "requests": 0,
+        "tokens": 0,
+        "resets_at": 180,
+    }

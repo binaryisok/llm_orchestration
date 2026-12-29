@@ -10,7 +10,7 @@ import httpx
 from app import provider
 from app.cache import Cache
 from app.catalog import load_catalog
-from app.ledger import Ledger
+from app.ledger import Ledger, MinuteUsage
 from app.transport import credentials
 from app.voice import Audio
 
@@ -28,6 +28,9 @@ class Gateway:
         self._ledger = ledger
         self._models = load_catalog()
         self.audio = Audio(client, ledger, self._models)
+
+    def usage(self, user: str) -> MinuteUsage:
+        return self._ledger.usage(user)
 
     def stream_slot(self, user: str) -> AbstractContextManager[None]:
         # Separate lock namespace so a socket can still acquire a model turn.

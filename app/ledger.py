@@ -54,6 +54,23 @@ def _spent(db: sqlite3.Connection, user_id: str, day: str) -> int:
     return int(row[0])
 
 
+@dataclass(frozen=True)
+class MinuteUsage:
+    requests: int
+    tokens: int
+    request_limit: int
+    token_limit: int
+    resets_at: int
+
+
+def _counts(db: sqlite3.Connection, user_id: str, minute: int) -> tuple[int, int]:
+    count, tokens = db.execute(
+        "SELECT count(*), COALESCE(sum(tokens),0) FROM admissions WHERE minute=? AND user_id=?",
+        (minute, user_id),
+    ).fetchone()
+    return count, tokens
+
+
 class Ledger:
     def __init__(
         self,
@@ -98,6 +115,14 @@ class Ledger:
                 CREATE INDEX IF NOT EXISTS usage_user_day ON usage(user_id, day);
             """)
 
+    def usage(self, user_id: str) -> MinuteUsage:
+        with closing(sqlite3.connect(self._path)) as db:
+            minute = int(self._clock()) // 60
+            count, tokens = _counts(db, user_id, minute)
+            return MinuteUsage(
+                count, tokens, self._requests, self._tokens, (minute + 1) * 60
+            )
+
     def reserve(
         self, user_id: str, request_id: str, model: str, amount: int, tokens: int = 0
     ) -> None:
@@ -119,10 +144,7 @@ class Ledger:
             now = int(self._clock())
             minute, elapsed = divmod(now, 60)
             db.execute("DELETE FROM admissions WHERE minute < ?", (minute,))
-            count, used = db.execute(
-                "SELECT count(*), COALESCE(sum(tokens),0) FROM admissions WHERE minute=? AND user_id=?",
-                (minute, user_id),
-            ).fetchone()
+            count, used = _counts(db, user_id, minute)
             if count >= self._requests:
                 raise BudgetExceeded("requests_per_minute", 60 - elapsed)
             if used + tokens > self._tokens:
