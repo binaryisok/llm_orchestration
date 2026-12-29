@@ -6,12 +6,15 @@ from starlette.exceptions import HTTPException
 
 from app import chat, grading, health, socket_handler
 from app.contract import ContractApp
+from app.internal import InternalAuth
 from app.service import error, lifespan
 from app.tracing import Tracing
 
 
 def create_app(enabled: bool = False) -> FastAPI:
     app = ContractApp(title="JEE model orchestration", lifespan=lifespan)
+    if enabled:
+        app.add_middleware(InternalAuth)
     app.add_middleware(Tracing)
     app.state.enabled = enabled
     for cls in (HTTPException, RequestValidationError, Exception):

@@ -32,7 +32,7 @@ async def receive(ws: WebSocket) -> str:
     if packet["type"] == "websocket.disconnect":
         raise WebSocketDisconnect
     data = packet.get("text")
-    if not isinstance(data, str) or len(data) > 2600000:
+    if not isinstance(data, str) or len(data.encode()) > 2600000:
         raise ValueError
     return data
 

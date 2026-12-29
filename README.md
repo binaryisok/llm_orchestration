@@ -8,7 +8,7 @@ See AGENTS.md for the rules agents follow here, and docs/plan.md for the milesto
 
 Use Python 3.12 and uv. Run `make check` to install locked dependencies
 and run lint, formatting, strict type checks and tests. Start locally with
-`uv run uvicorn app.main:app`. GET /v1/health returns `{"status":"ok"}`.
+`uv run uvicorn app.main:app --ws-max-size 2600000`. GET /v1/health returns `{"status":"ok"}`.
 Run `make smoke` with Docker to build and probe the production image.
 
 Model routes and per-token rates in USD nanodollars live in models.yaml.
@@ -29,6 +29,13 @@ Request IDs cannot be reused. The ledger stores identifiers and counts,
 without prompt or completion text. No public model routes are enabled yet.
 
 ## Private M3 integration
+
+Every internal HTTP request and socket upgrade requires LLM_HMAC_SECRET shared
+with the backend. Send X-Timestamp (Unix seconds within 60 seconds), X-Nonce
+(fresh lowercase UUID) and X-Signature (lowercase hex HMAC-SHA256 over method,
+path, timestamp, nonce and exact body joined by LF). Upgrades use GET and an
+empty body. Redis must be available to reject replays across replicas.
+Bearer credentials identify the owner only after signature verification.
 
 The snapshot in app/contracts/openapi.json is from binaryisok/website_backend
 at a9da1aba080e432e8949b57d437400679dc58535. It publishes health, auth and

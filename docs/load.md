@@ -17,11 +17,11 @@ external network delays and telemetry export. Repeated questions warm Redis.
 
 Use disposable empty databases. The benchmark trusts synthetic identities
 and writes events. Keep it on loopback. Set ORCHESTRATION_DSN, REDIS_URL and
-LEDGER_PATH to isolated test resources and run in separate shells on Linux.
+LEDGER_PATH to isolated test resources and export the same disposable LLM_HMAC_SECRET in both shells.
 
 ```sh
-uv run --locked uvicorn load.server:app --port 18181 --workers 2 --no-access-log
-docker run --rm -i --network host grafana/k6:2.4.0 run --quiet - <load/tutor.js
+uv run --locked uvicorn load.server:app --ws-max-size 2600000 --port 18181 --workers 2 --no-access-log
+docker run --rm -e LLM_HMAC_SECRET -v "$PWD/load:/load:ro" --network host grafana/k6:2.4.0 run --quiet /load/tutor.js
 ```
 
 ## Chat alone
@@ -34,5 +34,5 @@ dependencies described above. The run overlapped local test activity.
 Use the same server command and run the following in the second shell.
 
 ```sh
-docker run --rm -i --network host grafana/k6:2.4.0 run --quiet - <load/chat.js
+docker run --rm -e LLM_HMAC_SECRET -v "$PWD/load:/load:ro" --network host grafana/k6:2.4.0 run --quiet /load/chat.js
 ```

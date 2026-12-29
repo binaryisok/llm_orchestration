@@ -8,6 +8,7 @@ x-service: &service
     - ledger:/data
   environment:
     ENABLE_PRIVATE_ROUTES: "1"
+    LLM_HMAC_SECRET: ${LLM_HMAC_SECRET:?}
     LEDGER_PATH: /data/usage.sqlite
     BACKEND_URL: ${BACKEND_URL:?}
     OPENAI_API_KEY: ${OPENAI_API_KEY:?}

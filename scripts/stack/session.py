@@ -1,4 +1,6 @@
+import hmac
 import json
+import os
 import secrets
 import time
 from uuid import uuid4
@@ -46,6 +48,17 @@ def receive(ws, expected):
     return frame
 
 
+def upgrade_headers(private):
+    if not private:
+        return {}
+    stamp, nonce = str(int(time.time())), str(uuid4())
+    payload = f"GET\n/internal/v2/tutor\n{stamp}\n{nonce}\n".encode()
+    signature = hmac.digest(
+        os.environ["LLM_HMAC_SECRET"].encode(), payload, "sha256"
+    ).hex()
+    return {"X-Timestamp": stamp, "X-Nonce": nonce, "X-Signature": signature}
+
+
 def session(private):
     url = (
         "ws://localhost:8000/internal/v2/tutor"
@@ -55,7 +68,7 @@ def session(private):
     auth = {"type": "auth", "conversation_id": str(uuid4())}
     auth.update({"version": 2, "token": token} if private else {"access_token": token})
     rid = str(uuid4())
-    headers = {"X-Request-ID": rid}
+    headers = {"X-Request-ID": rid, **upgrade_headers(private)}
     with connect(url, additional_headers=headers) as ws:
         send(ws, **auth)
         receive(ws, "ready")
@@ -86,7 +99,7 @@ def session(private):
             error = receive(ws, "error")
             assert error["code"] == "BAD_REQUEST"
             print("Known backend gap: interrupt returned BAD_REQUEST after done")
-    with connect(url) as ws:
+    with connect(url, additional_headers=upgrade_headers(private)) as ws:
         send(ws, **auth, last_event_id=first["event_id"])
         receive(ws, "ready")
         if not private:

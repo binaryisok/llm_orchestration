@@ -23,6 +23,7 @@ services:
       accounts: {condition: service_healthy}
     environment:
       JWT_SECRET: ${JWT_SECRET}
+      GRADING_IDENTITY_SECRET: ${GRADING_IDENTITY_SECRET:?}
       LLM_HMAC_SECRET: ${LLM_HMAC_SECRET}
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@accounts/postgres
       LLM_URL: http://llm:8000
@@ -46,6 +47,7 @@ services:
       - ./session.py:/session.py:ro
     environment:
       ENABLE_PRIVATE_ROUTES: "1"
+      LLM_HMAC_SECRET: ${LLM_HMAC_SECRET:?}
       BACKEND_URL: http://backend:3000
       ORCHESTRATION_DSN: postgres://postgres:${POSTGRES_PASSWORD}@orchestration/postgres
       REDIS_URL: redis://redis

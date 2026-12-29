@@ -8,7 +8,7 @@ gateway that terminates TLS, limits request sizes and strips untrusted trace
 headers. Point BACKEND_URL at the backend origin. Use a dedicated PostgreSQL
 database with session connections and DDL privileges for startup. Set a
 dedicated Redis URL and restrict both stores to service clients. Start
-`uv run --locked uvicorn app.main:app` and verify GET /v1/health returns
+`uv run --locked uvicorn app.main:app --ws-max-size 2600000` and verify GET /v1/health returns
 200 and status ok. This is liveness only. Verify a private chat without
 Authorization returns 401 and a synthetic authorized turn returns text
 before admitting traffic. Authorized turns incur spend.

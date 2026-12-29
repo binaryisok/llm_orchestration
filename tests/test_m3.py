@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hmac
 import json
 import os
 import time
@@ -102,6 +103,7 @@ def client(
     with psycopg.connect(postgres) as db:
         db.execute("TRUNCATE grading")
     monkeypatch.setenv("ORCHESTRATION_DSN", postgres)
+    monkeypatch.setenv("LLM_HMAC_SECRET", uuid4().hex)
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setenv("BACKEND_URL", "https://backend.invalid")
     monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
@@ -120,6 +122,7 @@ def client(
         http.headers.update(
             {"Authorization": f"Bearer {OWNER}", "Idempotency-Key": uuid4().hex}
         )
+        http.event_hooks["request"].append(sign)
         yield http
         assert http.portal
         http.portal.call(cache.redis.aclose)
@@ -317,6 +320,7 @@ def test_lifecycle(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(httpx, "AsyncClient", mock_client)
     with TestClient(service, headers=client.headers) as http:
+        http.event_hooks["request"].append(sign)
         job = http.post(JOBS, json={"script": "answer"}).json()
         for _ in range(100):
             result = http.get(f"{JOBS}/{job['id']}").json()
@@ -558,3 +562,33 @@ def test_backend_contract_coverage(client: TestClient) -> None:
             {**envelope, "code": public_code},
             {**schemas["Error"], "components": upstream["components"]},
         )
+
+
+def test_internal_auth(client: TestClient) -> None:
+    from starlette.websockets import WebSocketDisconnect
+
+    client.event_hooks["request"].clear()
+    chat = "/internal/v1/chat"
+    assert client.post(chat, json={"text": "help"}).status_code == 401
+    assert client.post(JOBS, json={"script": "answer"}).status_code == 401
+    assert client.get(f"{JOBS}/{uuid4()}").status_code == 401
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(WS):
+        pytest.fail("unsigned upgrade accepted")
+    req = client.build_request("POST", chat, json={"text": "help"})
+    sign(req)
+    assert (
+        client.post(chat, headers=req.headers, json={"text": "edit"}).status_code == 401
+    )
+    assert client.send(req).status_code == 200
+    assert client.send(req).status_code == 401
+
+
+def sign(request: httpx.Request) -> None:
+    timestamp, nonce = str(int(time.time())), str(uuid4())
+    prefix = f"{request.method}\n{request.url.path}\n{timestamp}\n{nonce}\n".encode()
+    signature = hmac.digest(
+        os.environ["LLM_HMAC_SECRET"].encode(), prefix + request.read(), "sha256"
+    ).hex()
+    request.headers.update(
+        {"x-timestamp": timestamp, "x-nonce": nonce, "x-signature": signature}
+    )
