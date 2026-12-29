@@ -237,3 +237,20 @@ SSE through the production model adapter. No paid API key is needed.
 The runner removes its containers and volumes on exit. See
 [backend findings](docs/integration-findings.md) for the public interrupt
 and tracing limitations covered by the private socket checks.
+
+### Private voice upload
+
+Send a signed POST to `/internal/v1/voice` with `Content-Type: audio/wav`.
+Sign the exact binary WAV body. Supply mono 16-bit PCM at 16 kHz, from one
+sample to 60 seconds, at most 1,924,096 bytes including headers. HTTP 200
+returns JSON with `transcript`, tutor `text`, `audio` (base64 mono signed
+16-bit little-endian PCM), `sample_rate_hz` (24000) and `retention`.
+The response is no-store. Decode audio once and play it without a WAV header.
+The combined reply is capped at 12,000,000 decoded bytes. Use the tutor
+socket for incremental playback.
+
+Both the HTTP reply and each socket transcript or audio event carry
+`retention.created_at` and `retention.expires_at` as ISO 8601 UTC strings.
+Expire backend copies by this deadline. Replays use the original event
+creation time and configured retention window. HTTP voice content stays
+in memory and bypasses prompt caching. Only socket events support replay.

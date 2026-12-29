@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 from contextlib import aclosing
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from app.pipeline import (
     generate,
     incoming,
 )
+from app.retention import voice_retention
 from app.service import connect
 from app.transport import ProviderError
 
@@ -82,16 +84,21 @@ class Session:
                     return
             row = await (
                 await self.db.execute(
-                    "INSERT INTO events(owner_id,conversation,message,frame) VALUES (%s,%s,%s,%s) RETURNING id",
+                    "INSERT INTO events(owner_id,conversation,message,frame) VALUES (%s,%s,%s,%s) RETURNING id,created_at",
                     (*self.scope, message, Jsonb(frame)),
                 )
             ).fetchone()
             assert row
-        await self.send(
-            **Event(
-                event_id=row[0], type=kind, client_message_id=message, data=data
-            ).model_dump()
-        )
+
+        await self.send_event(row[0], row[1], frame)
+
+    async def send_event(
+        self, event_id: int, created: datetime, frame: dict[str, Any]
+    ) -> None:
+        event = Event(event_id=event_id, **frame)
+        if event.type in ("audio", "transcript"):
+            event.retention = voice_retention(created)
+        await self.send(**event.model_dump(exclude_none=True))
 
     async def resume(self, last: int) -> bool:
         key = f"{self.scope[0]}:{self.scope[1]}"
@@ -117,15 +124,15 @@ class Session:
         while True:
             rows = await (
                 await self.db.execute(
-                    """SELECT id,frame FROM events WHERE owner_id=%s AND conversation=%s AND id>%s ORDER BY id LIMIT 32""",
+                    """SELECT id,frame,created_at FROM events WHERE owner_id=%s AND conversation=%s AND id>%s ORDER BY id LIMIT 32""",
                     (*self.scope, last),
                 )
             ).fetchall()
             if not rows:
                 break
-            for event_id, frame in rows:
+            for event_id, frame, created_at in rows:
                 last = event_id
-                await self.send(event_id=last, **frame)
+                await self.send_event(last, created_at, frame)
         unfinished = await (
             await self.db.execute(
                 "SELECT message FROM turns WHERE owner_id=%s AND conversation=%s AND NOT terminal",

@@ -53,6 +53,7 @@ Terminal = Literal["done", "interrupted", "error"]
 
 
 class Event(Frame):
+    retention: dict[str, str] | None = None
     event_id: int = Field(gt=0)
     client_message_id: Key
     type: Content | Terminal
@@ -75,7 +76,7 @@ async def generate(
             question = turn.text
         prompt = (
             await gateway.cache.topic(user, question)
-            if gateway.cache
+            if gateway.cache and isinstance(turn, Text)
             else prompts.tutor(question)
         )
         pending = ""

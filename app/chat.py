@@ -1,5 +1,7 @@
 import asyncio
+from collections.abc import Coroutine
 from contextlib import aclosing
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
@@ -16,7 +18,7 @@ class Chat(Frame):
 
 
 async def _disconnect(request: Request) -> None:
-    # FastAPI has already consumed and validated the complete chat body.
+    # The caller has consumed the request body.
     while (await request.receive())["type"] != "http.disconnect":
         pass
 
@@ -32,15 +34,19 @@ async def chat(request: Request, body: Chat) -> dict[str, str]:
         async with aclosing(generate(state.gateway, str(owner), key, turn)) as stream:
             return "".join([part async for _, part in stream])
 
+    return {"text": await run_turn(request, collect())}
+
+
+async def run_turn[T](request: Request, result: Coroutine[Any, Any, T]) -> T:
     try:
         async with asyncio.timeout(180):
-            generation = asyncio.create_task(collect())
+            generation = asyncio.create_task(result)
             disconnected = asyncio.create_task(_disconnect(request))
             tasks = (generation, disconnected)
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 if generation.done():
-                    return {"text": generation.result()}
+                    return generation.result()
                 disconnected.result()
                 raise HTTPException(499)
             finally:

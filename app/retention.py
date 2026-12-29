@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -92,3 +93,11 @@ async def daily_purge(days: int) -> None:
         except psycopg.Error:
             logger.warning("Retention purge failed, retrying in one hour")
         await asyncio.sleep(3600)
+
+
+def voice_retention(created: datetime) -> dict[str, str]:
+    created = created.astimezone(UTC)
+    return {
+        "created_at": created.isoformat(),
+        "expires_at": (created + timedelta(days=retention_days())).isoformat(),
+    }

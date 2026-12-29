@@ -8,6 +8,8 @@ against local OpenAPI and check shared constraints against the YAML.
 * GET /v1/health shares status with /healthz and lacks version.
 * POST /internal/v1/chat exchanges plain text. The test uses the tutor
   text constraint. Public tutor messages use parts and session IDs.
+* POST /internal/v1/voice uses a private binary WAV body and JSON reply.
+  The upstream YAML defines socket voice messages only.
 * POST /internal/v1/grading and GET /internal/v1/grading/{id} share job ID
   and status constraints. Private jobs lack public timestamps and use a
   different kind. The YAML has no matching private submission operation.

@@ -41,7 +41,7 @@ class ContractApp(FastAPI):
                     schema = components["schemas"]["ApiError"]
                     # Nonce verification can fail with 503 on any private route.
                     codes = {503: ERROR_CODES[503]}
-                    if path == "/internal/v1/chat":
+                    if path in ("/internal/v1/chat", "/internal/v1/voice"):
                         codes.update({429: "rate_limited", **ERROR_CODES})
                     for status, code in codes.items():
                         body = {

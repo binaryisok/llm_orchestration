@@ -22,7 +22,7 @@ from app.gateway import Gateway
 from app.ledger import Ledger
 from app.main import app, create_app
 from app.tracing import outgoing
-from tests.helpers import OTHER, OWNER, WS, auth, provider, sign
+from tests.helpers import OTHER, OWNER, WS, auth, provider, recording, sign
 
 JOBS = "/internal/v1/grading"
 SPEC = json.loads(Path("app/contracts/openapi.json").read_text())
@@ -403,6 +403,7 @@ def test_backend_contract_coverage(client: TestClient) -> None:
         ("get", health): (None, 200),
         ("get", "/internal/v1/usage"): (None, 200),
         ("post", chat): ({"text": "help"}, 200),
+        ("post", "/internal/v1/voice"): (None, 200),
         ("post", JOBS): ({"script": "answer"}, 202),
         ("get", status): (None, 200),
     }
@@ -413,7 +414,13 @@ def test_backend_contract_coverage(client: TestClient) -> None:
     for (method, path), (body, code) in cases.items():
         operation = local["paths"][path][method]
         url = path.replace("{id}", job_id)
-        response = client.request(method, url, json=body)
+        if path == "/internal/v1/voice":
+            assert "audio/wav" in operation["requestBody"]["content"]
+            response = client.post(
+                url, content=recording(), headers={"Content-Type": "audio/wav"}
+            )
+        else:
+            response = client.request(method, url, json=body)
         assert response.status_code == code
         payload = response.json()
         schema = operation["responses"][str(code)]["content"]["application/json"][
@@ -442,6 +449,9 @@ def test_backend_contract_coverage(client: TestClient) -> None:
             expected = "UNAUTHORIZED"
             if path == "/internal/v1/usage":
                 assert payload["requests"] == payload["tokens"] == 0
+            elif path == "/internal/v1/voice":
+                assert payload["transcript"] == "Explain gravity"
+                assert base64.b64decode(payload["audio"]) == b"One.Two."
             elif path == chat:
                 text = schemas["WsText"]["properties"]["text"]
                 assert body

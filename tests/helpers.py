@@ -47,3 +47,14 @@ def sign(request: httpx.Request) -> None:
     request.headers.update(
         {"x-timestamp": timestamp, "x-nonce": nonce, "x-signature": signature}
     )
+
+
+def recording(samples: int = 2, rate: int = 16000) -> bytes:
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as file:
+        file.setparams((1, 2, rate, 0, "NONE", ""))
+        file.writeframes(b"\x01\x02" * samples)
+    return out.getvalue()

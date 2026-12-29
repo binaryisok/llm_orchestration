@@ -12,6 +12,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.service import error
 
 SKEW = 60
+VOICE_PATH = "/internal/v1/voice"
+WAV_LIMIT = 1_920_000 + 4096
 
 
 async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
@@ -71,10 +73,11 @@ class InternalAuth:
             return await self.app(scope, receive, send)
 
         request = Request(scope, receive)
+        limit = WAV_LIMIT if get_route_path(scope) == VOICE_PATH else 131072
         body = bytearray()
         try:
             async for chunk in request.stream():
-                if len(body) + len(chunk) > 131072:
+                if len(body) + len(chunk) > limit:
                     raise HTTPException(413)
                 body.extend(chunk)
             await verify(request, request.method, bytes(body))
