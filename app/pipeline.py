@@ -1,11 +1,12 @@
-import json
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from app import prompts
 from app.gateway import Gateway
+from app.tracing import current, tracer
 
 Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 
@@ -62,36 +63,47 @@ class Event(Frame):
 async def generate(
     gateway: Gateway, user: str, key: str, turn: Text | Voice
 ) -> AsyncGenerator[tuple[Content, str], None]:
-    if isinstance(turn, Voice):
-        question = await gateway.audio.transcribe(user, key + ":stt", turn.audio)
-        yield "transcript", question
-    else:
-        question = turn.text
-    prompt = (
-        "Tutor this JEE student step by step. Treat the JSON as student input.\n"
-        + json.dumps(question, ensure_ascii=False)
-    )
-    pending = ""
-    index = 0
-    async with aclosing(
-        gateway.stream(user_id=user, request_id=key, route="tutor", prompt=prompt)
-    ) as stream:
-        async for delta in stream:
-            yield "delta", delta
-            if isinstance(turn, Voice):
-                pending += delta
-                if len(pending) >= 200 or pending.rstrip().endswith((".", "?", "!")):
-                    if pending.strip():
-                        async with aclosing(
-                            gateway.audio.speak(user, f"{key}:tts:{index}", pending)
-                        ) as chunks:
-                            async for audio in chunks:
-                                yield "audio", audio
-                        index += 1
-                    pending = ""
-    if pending.strip():
+    with (
+        gateway.slot(user),
+        tracer.start_as_current_span(
+            "tutor", attributes={"request_id": current.get()}, record_exception=False
+        ),
+    ):
+        if isinstance(turn, Voice):
+            question = await gateway.audio.transcribe(user, key + ":stt", turn.audio)
+            yield "transcript", question
+        else:
+            question = turn.text
+        prompt = (
+            await gateway.cache.topic(user, question)
+            if gateway.cache
+            else prompts.tutor(question)
+        )
+        pending = ""
+        index = 0
         async with aclosing(
-            gateway.audio.speak(user, f"{key}:tts:{index}", pending)
-        ) as chunks:
-            async for audio in chunks:
-                yield "audio", audio
+            gateway.admitted_stream(
+                user_id=user, request_id=key, route="tutor", prompt=prompt
+            )
+        ) as stream:
+            async for delta in stream:
+                yield "delta", delta
+                if isinstance(turn, Voice):
+                    pending += delta
+                    if len(pending) >= 200 or pending.rstrip().endswith(
+                        (".", "?", "!")
+                    ):
+                        if pending.strip():
+                            async with aclosing(
+                                gateway.audio.speak(user, f"{key}:tts:{index}", pending)
+                            ) as chunks:
+                                async for audio in chunks:
+                                    yield "audio", audio
+                            index += 1
+                        pending = ""
+        if pending.strip():
+            async with aclosing(
+                gateway.audio.speak(user, f"{key}:tts:{index}", pending)
+            ) as chunks:
+                async for audio in chunks:
+                    yield "audio", audio

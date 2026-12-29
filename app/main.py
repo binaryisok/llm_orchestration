@@ -4,18 +4,21 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 
-from app import grading, health, socket_handler
+from app import chat, grading, health, socket_handler
 from app.contract import ContractApp
 from app.service import error, lifespan
+from app.tracing import Tracing
 
 
 def create_app(enabled: bool = False) -> FastAPI:
     app = ContractApp(title="JEE model orchestration", lifespan=lifespan)
+    app.add_middleware(Tracing)
     app.state.enabled = enabled
     for cls in (HTTPException, RequestValidationError, Exception):
         app.add_exception_handler(cls, error)
     app.include_router(health.router)
     if enabled:
+        app.include_router(chat.router)
         app.include_router(grading.router)
         app.include_router(socket_handler.router)
     return app

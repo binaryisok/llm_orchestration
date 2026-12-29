@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import httpx
 import psycopg
@@ -13,7 +13,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as HTTPError
 
+from app.cache import Cache
 from app.gateway import Gateway
+from app.tracing import outgoing
 
 
 async def connect() -> psycopg.AsyncConnection[tuple[Any, ...]]:
@@ -66,9 +68,10 @@ def error(request: Request, exc: Exception) -> JSONResponse:
             "code": code,
             "message": code.replace("_", " ").capitalize(),
             "details": {},
-            "request_id": str(uuid4()),
+            "request_id": request.state.request_id,
         },
         status,
+        headers={"X-Request-ID": request.state.request_id},
     )
 
 
@@ -79,14 +82,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if not app.state.enabled:
         yield
         return
-    async with await connect() as db:
+    async with await connect() as db, db.transaction():
+        await db.execute("SELECT pg_advisory_xact_lock(711246)")
         await db.execute(Path(__file__).with_name("schema.sql").read_text())
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(
+        timeout=30, event_hooks={"request": [outgoing]}
+    ) as client:
         app.state.client = client
         app.state.gateway = Gateway.from_env(client)
+        cache = Cache(os.environ["REDIS_URL"])
+        app.state.gateway.cache = cache
         async with asyncio.TaskGroup() as group:
             task = group.create_task(worker(app.state.gateway))
             try:
                 yield
             finally:
                 task.cancel()
+                await cache.redis.aclose()

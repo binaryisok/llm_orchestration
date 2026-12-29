@@ -181,12 +181,21 @@ class Session:
                     digest = hashlib.sha256(
                         frame.model_dump_json().encode()
                     ).hexdigest()
-                    previous = await (
-                        await self.db.execute(
-                            "SELECT digest FROM turns WHERE owner_id=%s AND conversation=%s AND message=%s",
-                            (*self.scope, message),
-                        )
-                    ).fetchone()
+                    cache = self.ws.app.state.gateway.cache
+                    cache_key = (
+                        f"jee:v1:session:{self.scope[0]}:{self.scope[1]}/{message}"
+                    )
+                    cached = await cache.get(cache_key) if cache else None
+                    previous = (
+                        (cached,)
+                        if cached
+                        else await (
+                            await self.db.execute(
+                                "SELECT digest FROM turns WHERE owner_id=%s AND conversation=%s AND message=%s",
+                                (*self.scope, message),
+                            )
+                        ).fetchone()
+                    )
                     if previous or busy:
                         reason = (
                             ("duplicate" if previous[0] == digest else "conflict")
@@ -199,6 +208,8 @@ class Session:
                         "INSERT INTO turns(owner_id,conversation,message,digest) VALUES (%s,%s,%s,%s)",
                         (*self.scope, message, digest),
                     )
+                    if cache:
+                        await cache.put(cache_key, digest)
                     current = message
                     active = group.create_task(self.produce(frame))
             finally:

@@ -1,0 +1,25 @@
+# Tutor load test · 2026-12-29
+
+k6 v2.4.0 on Linux amd64 ran eight virtual users for 30 seconds. Each user
+posted chat, opened a fresh socket, authenticated, sent one text turn, checked
+the answer and done event, closed and paused 100 ms. Each route completed
+1,653 times (54.62/s each). All 3,306 correctness checks passed.
+
+| Measurement | p95 budget | median | p95 | maximum |
+|---|---:|---:|---:|---:|
+| HTTP chat duration | <150 ms | 9.75 ms | 41.88 ms | 235.53 ms |
+| Socket connect through close | <250 ms | 26 ms | 57 ms | 376 ms |
+
+These are orchestration budgets on loopback with two Uvicorn workers,
+PostgreSQL 17, Redis 7 and a shared SQLite ledger. MockTransport returns
+identity and one model delta locally. The run excludes real inference, audio,
+external network delays and telemetry export. Repeated questions warm Redis.
+
+Use disposable empty databases. The benchmark trusts synthetic identities
+and writes events. Keep it on loopback. Set ORCHESTRATION_DSN, REDIS_URL and
+LEDGER_PATH to isolated test resources and run in separate shells on Linux.
+
+```sh
+uv run --locked uvicorn load.server:app --port 18181 --workers 2 --no-access-log
+docker run --rm -i --network host grafana/k6:2.4.0 run --quiet - <load/tutor.js
+```

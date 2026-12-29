@@ -1,8 +1,10 @@
 """Single-host usage ledger. All money is in integer nanodollars."""
 
+import fcntl
+import hashlib
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -136,3 +138,21 @@ class Ledger:
             if row is None:
                 raise KeyError(request_id)
             return Entry(*row)
+
+    @contextmanager
+    def slot(self, user: str, limit: int) -> Iterator[None]:
+        # Kernel releases locks even on worker death. Never unlink active lock files.
+        prefix = self._path.name + "." + hashlib.sha256(user.encode()).hexdigest()
+        for i in range(limit):
+            with self._path.with_name(f"{prefix}.{i}.lock").open("a") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield
+                return
+        raise Busy
+
+
+class Busy(BudgetExceeded):
+    pass

@@ -10,6 +10,9 @@ dependencies = [
     "pyyaml",
     "psycopg[binary]>=3.3.11",
     "websockets>=17.4",
+    "redis>=8.2.1",
+    "opentelemetry-sdk>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
 ]
 
 [dependency-groups]

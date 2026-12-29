@@ -84,3 +84,20 @@ locate, hunt, grade and verify. Connection loss releases the lock. Restart
 resumes from the first missing output. If the ledger already recorded that
 phase without a committed output, the job fails closed for manual billing
 review. Provider and budget failures also end the job as failed.
+
+## M4 hardening
+
+Private mode also requires REDIS_URL. Use the same dedicated database, Redis,
+USER_CONCURRENCY (default 2) and local /data volume on both replicas.
+POST /internal/v1/chat with bearer auth and `{"text":"Explain gravity"}`
+returns `{"text":"..."}`. Chat returns 429 on budget rejection. A slot
+covers one tutor turn including audio or one grading phase.
+
+Run `uv run --locked python -m app.evals` from the repo root. CI gates every
+build on the same offline replay. Review rendered prompts in evals/golden.json
+against app/prompts.py, update the simulated stream, expected output and usage
+together when intended, and include the diff for review. Two synthetic cases
+per prompt exercise the production stream decoder. The aggregate ceiling is
+2,000,000 nanodollars at catalog rates. Replay incurs zero provider spend and
+cannot measure live answer quality. See [load results](docs/load.md) and
+[operations](docs/runbook.md).

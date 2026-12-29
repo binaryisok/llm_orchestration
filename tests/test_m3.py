@@ -14,10 +14,11 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import grading, socket_handler
+from app import grading, prompts, socket_handler
 from app.gateway import Gateway
 from app.ledger import Ledger
 from app.main import app, create_app
+from app.tracing import outgoing
 
 WS = "/internal/v2/tutor"
 JOBS = "/internal/v1/grading"
@@ -73,6 +74,8 @@ def postgres() -> Iterator[str]:
 
 
 def provider(request: httpx.Request) -> httpx.Response:
+    if request.headers.get("x-request-id") == "req-42":
+        assert request.headers["traceparent"].startswith("00-")
     match request.url.path:
         case "/v1/auth/me":
             user = request.headers["authorization"].split()[-1]
@@ -106,6 +109,7 @@ def client(
     postgres: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("ORCHESTRATION_DSN", postgres)
+    monkeypatch.setenv("REDIS_URL", "redis://localhost")
     monkeypatch.setenv("BACKEND_URL", "https://backend.invalid")
     monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
     monkeypatch.setenv("DAILY_LIMIT_NANOS", "1000000000")
@@ -113,7 +117,9 @@ def client(
     service = create_app(True)
     service.state.enabled = False  # drive each queue step explicitly
     with TestClient(service) as http:
-        transport = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        transport = httpx.AsyncClient(
+            transport=httpx.MockTransport(provider), event_hooks={"request": [outgoing]}
+        )
         service.state.client = transport
         service.state.gateway = Gateway.from_env(transport)
         http.headers.update(
@@ -249,7 +255,7 @@ def test_jobs(client: TestClient, postgres: str) -> None:
         with db.transaction():
             db.execute("SELECT id FROM grading FOR UPDATE")
             assert not asyncio.run(grading.step(Gateway.from_env(httpx.AsyncClient())))
-        for index, phase in enumerate(grading.PHASES, 1):
+        for index, phase in enumerate(prompts.PHASES, 1):
 
             async def restart() -> bool:
                 async with httpx.AsyncClient(
@@ -282,7 +288,9 @@ def test_worker_failure(
         monkeypatch.setenv("DAILY_LIMIT_NANOS", "0")
 
     async def run() -> None:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(provider), event_hooks={"request": [outgoing]}
+        ) as http:
             gateway = Gateway.from_env(http)
             assert await grading.step(gateway)
             assert not await grading.step(gateway)
@@ -306,7 +314,9 @@ def test_lifecycle(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     original = httpx.AsyncClient
 
     def mock_client(**kwargs: object) -> httpx.AsyncClient:
-        return original(transport=httpx.MockTransport(provider))
+        return original(
+            transport=httpx.MockTransport(provider), event_hooks={"request": [outgoing]}
+        )
 
     monkeypatch.setattr(httpx, "AsyncClient", mock_client)
     with TestClient(service, headers=client.headers) as http:
@@ -317,3 +327,21 @@ def test_lifecycle(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
                 break
             time.sleep(0.05)
         assert result["result"] == "One.Two."
+
+
+def test_chat(client: TestClient) -> None:
+    path = "/internal/v1/chat"
+    client.headers["x-request-id"] = "req-42"
+    response = client.post(path, json={"text": "Help"})
+    assert response.json() == {"text": "One.Two."}
+    assert response.headers["x-request-id"] == "req-42"
+    ledger = Ledger(os.environ["LEDGER_PATH"], 10**9)
+    with ledger.slot(str(OWNER), 2), ledger.slot(str(OWNER), 2):
+        denied = client.post(path, json={"text": "Help"})
+        assert denied.status_code == 429
+        assert denied.json()["request_id"] == "req-42"
+        jsonschema.validate(denied.json(), SPEC["components"]["schemas"]["ApiError"])
+        with ledger.slot(str(OTHER), 1):
+            pass
+    assert client.post(path, json={"text": "Help"}).status_code == 200
+    assert client.post(path, json={}).status_code == 400

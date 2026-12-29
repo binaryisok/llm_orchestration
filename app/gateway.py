@@ -3,11 +3,12 @@
 import asyncio
 import os
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import AbstractContextManager, aclosing
 
 import httpx
 
 from app import provider
+from app.cache import Cache
 from app.catalog import load_catalog
 from app.ledger import Ledger
 from app.voice import Audio
@@ -15,10 +16,17 @@ from app.voice import Audio
 
 class Gateway:
     def __init__(self, client: httpx.AsyncClient, ledger: Ledger):
+        self.cache: Cache | None = None
+        self.limit = int(os.getenv("USER_CONCURRENCY", "2"))
+        if self.limit < 1:
+            raise ValueError("USER_CONCURRENCY")
         self._client = client
         self._ledger = ledger
         self._models = load_catalog()
         self.audio = Audio(client, ledger, self._models)
+
+    def slot(self, user: str) -> AbstractContextManager[None]:
+        return self._ledger.slot(user, self.limit)
 
     @classmethod
     def from_env(cls, client: httpx.AsyncClient) -> "Gateway":
@@ -30,6 +38,19 @@ class Gateway:
     async def stream(
         self, *, user_id: str, request_id: str, route: str, prompt: str
     ) -> AsyncGenerator[str, None]:
+        with self.slot(user_id):
+            async with aclosing(
+                self.admitted_stream(
+                    user_id=user_id, request_id=request_id, route=route, prompt=prompt
+                )
+            ) as stream:
+                async for chunk in stream:
+                    yield chunk
+
+    async def admitted_stream(
+        self, *, user_id: str, request_id: str, route: str, prompt: str
+    ) -> AsyncGenerator[str, None]:
+        """Caller holds a slot across the entire turn, including nested audio."""
         model = self._models[route]
         provider.validate_prompt(model, prompt)
         if not os.environ.get(model.api_key_env, "").strip():

@@ -56,7 +56,7 @@ async def _events(response: httpx.Response) -> AsyncIterator[str]:
             lines.clear()
 
 
-async def _decode(response: httpx.Response, model: Model) -> AsyncIterator[str | Usage]:
+async def decode(response: httpx.Response, model: Model) -> AsyncIterator[str | Usage]:
     usage = None
     async for data in _events(response):
         if data == "[DONE]" and usage is not None:
@@ -111,7 +111,7 @@ async def stream(
                     raise ProviderError(
                         f"provider returned HTTP {response.status_code}"
                     )
-                async for event in _decode(response, model):
+                async for event in decode(response, model):
                     yield event
                 return
         except (httpx.ConnectError, httpx.ConnectTimeout):

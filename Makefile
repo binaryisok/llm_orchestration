@@ -1,5 +1,6 @@
 check:
 	uv sync --locked
+	uv run --no-sync python -m app.evals
 	uv run --no-sync ruff check
 	uv run --no-sync ruff format --check
 	uv run --no-sync mypy app tests

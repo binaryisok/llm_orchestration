@@ -3,7 +3,14 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --locked python -m app.evals
   test:
+    needs: eval
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
