@@ -32,31 +32,46 @@ without prompt or completion text. No public model routes are enabled yet.
 
 Every internal HTTP request and socket upgrade requires LLM_HMAC_SECRET shared
 with the backend. Send X-Timestamp (Unix seconds within 60 seconds), X-Nonce
-(fresh lowercase UUID) and X-Signature (lowercase hex HMAC-SHA256 over method,
-path, timestamp, nonce and exact body joined by LF). Upgrades use GET and an
+(fresh lowercase UUID), X-User-ID (canonical lowercase UUID from the authenticated
+session) and X-Signature (lowercase hex HMAC-SHA256 over method,
+path, timestamp, nonce, user ID and exact body joined by LF). Upgrades use GET and an
 empty body. Redis must be available to reject replays across replicas.
-Bearer credentials identify the owner only after signature verification.
+Reject Authorization headers and token fields. Deploy the matching backend
+signer with this change. It must derive the ID from the authenticated session.
 
 The snapshot in app/contracts/openapi.json is from binaryisok/website_backend
 at a9da1aba080e432e8949b57d437400679dc58535. It publishes health, auth and
-worksheet jobs. The backend owns auth and worksheets. We call GET /v1/auth/me
-with the bearer token and use its UUID as the owner. The socket and grading
+worksheet jobs. The backend owns auth and worksheets.
+The socket and grading
 interfaces below are provisional. Keep them off public ingress until the
 backend publishes their contracts. No question retrieval endpoint is available.
 
 Run Docker for the integration suite. To run the service with these routes,
-set ENABLE_PRIVATE_ROUTES=1, BACKEND_URL to the trusted backend origin,
+set ENABLE_PRIVATE_ROUTES=1,
 ORCHESTRATION_DSN to a dedicated PostgreSQL database owned by this service,
 and the ledger, budget and provider variables in .env.example. Startup applies
 app/schema.sql and starts a worker. Use a single host, a persistent ledger
 and session-mode PostgreSQL connections. Protect the database and backups as
 student data. Events include transcripts and synthesized audio. Grading rows
-contain scripts and phase outputs. There is no automatic expiry yet.
+contain scripts and phase outputs.
+
+### Retention
+
+With private routes enabled, the worker checks hourly for a daily purge.
+PostgreSQL serializes runs across replicas. RETENTION_DAYS defaults to 90.
+Only rows strictly older than the window expire. Transcript and TTS replay
+events expire individually. Chat messages remain. Legacy events without a
+creation timestamp start their window at migration. Grading jobs expire
+with their scripts and phase outputs. The current API accepts text only.
+The grading_pages table stores page bytes and OCR text in PostgreSQL and
+expires them by page creation time. No external object store is configured.
+Each run writes only its timestamp and counts to retention_audit in the
+same transaction. Failed page deletions retry on the next hourly check.
 
 ### Tutor
 
 Connect to /internal/v2/tutor. Send JSON text within five seconds.
-The first frame has type auth, version 2, token (raw bearer token),
+The first frame has type auth, version 2,
 conversation_id and optional integer last_event_id (default 0).
 Expect ready with version and heartbeat_seconds followed by persisted
 events after that cursor. One socket owns each user/conversation pair.
@@ -80,7 +95,7 @@ These acknowledgements and heartbeats are ephemeral.
 
 ### Grading
 
-POST /internal/v1/grading with Authorization bearer, Idempotency-Key and
+POST /internal/v1/grading with Idempotency-Key and
 a JSON body like `{"script":"Question 1 ... Answer ..."}` (up to 8000 UTF-8
 bytes). The 202 response contains id, kind grading and status. Poll
 GET /internal/v1/grading/{id} with the same account for the verified text
@@ -96,7 +111,7 @@ review. Provider and budget failures also end the job as failed.
 
 Private mode also requires REDIS_URL. Use the same dedicated database, Redis,
 USER_CONCURRENCY (default 2) and local /data volume on both replicas.
-POST /internal/v1/chat with bearer auth and `{"text":"Explain gravity"}`
+POST /internal/v1/chat with `{"text":"Explain gravity"}`
 returns `{"text":"..."}`. Chat returns 429 on budget rejection. A slot
 covers one tutor turn including audio or one grading phase.
 

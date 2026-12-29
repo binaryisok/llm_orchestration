@@ -34,7 +34,7 @@ token = (
     .json()["access_token"]
 )
 api.headers["Authorization"] = f"Bearer {token}"
-api.get("auth/me").raise_for_status()
+owner = api.get("auth/me").raise_for_status().json()["id"]
 print("Authenticated")
 
 
@@ -52,11 +52,16 @@ def upgrade_headers(private):
     if not private:
         return {}
     stamp, nonce = str(int(time.time())), str(uuid4())
-    payload = f"GET\n/internal/v2/tutor\n{stamp}\n{nonce}\n".encode()
+    payload = f"GET\n/internal/v2/tutor\n{stamp}\n{nonce}\n{owner}\n".encode()
     signature = hmac.digest(
         os.environ["LLM_HMAC_SECRET"].encode(), payload, "sha256"
     ).hex()
-    return {"X-Timestamp": stamp, "X-Nonce": nonce, "X-Signature": signature}
+    return {
+        "X-User-ID": owner,
+        "X-Timestamp": stamp,
+        "X-Nonce": nonce,
+        "X-Signature": signature,
+    }
 
 
 def session(private):
@@ -66,7 +71,7 @@ def session(private):
         else "ws://backend:3000/v1/tutor"
     )
     auth = {"type": "auth", "conversation_id": str(uuid4())}
-    auth.update({"version": 2, "token": token} if private else {"access_token": token})
+    auth.update({"version": 2} if private else {"access_token": token})
     rid = str(uuid4())
     headers = {"X-Request-ID": rid, **upgrade_headers(private)}
     with connect(url, additional_headers=headers) as ws:

@@ -5,12 +5,12 @@
 Use Python 3.12 and run make check and make smoke. Inject settings from
 .env.example via the secret manager. Keep private routes behind a trusted
 gateway that terminates TLS, limits request sizes and strips untrusted trace
-headers. Point BACKEND_URL at the backend origin. Use a dedicated PostgreSQL
+headers. Use a dedicated PostgreSQL
 database with session connections and DDL privileges for startup. Set a
 dedicated Redis URL and restrict both stores to service clients. Start
 `uv run --locked uvicorn app.main:app --ws-max-size 2600000` and verify GET /v1/health returns
 200 and status ok. This is liveness only. Verify a private chat without
-Authorization returns 401 and a synthetic authorized turn returns text
+a signature returns 401 and a synthetic authorized turn returns text
 before admitting traffic. Authorized turns incur spend.
 
 ## Logs and model configuration

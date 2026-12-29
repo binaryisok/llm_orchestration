@@ -20,7 +20,7 @@ from app.pipeline import (
     generate,
     incoming,
 )
-from app.service import connect, identity
+from app.service import connect
 
 router = APIRouter()
 HEARTBEAT = 20
@@ -223,7 +223,7 @@ async def socket(ws: WebSocket) -> None:
     try:
         async with asyncio.timeout(AUTH_TIMEOUT):
             auth = Auth.model_validate_json(await receive(ws))
-            owner = await identity(ws.app.state.client, "Bearer " + auth.token)
+            owner = ws.state.owner
         async with await connect() as db:
             session = Session(ws, db, owner, auth.conversation_id)
             if await session.resume(auth.last_event_id):

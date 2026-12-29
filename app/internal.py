@@ -17,10 +17,14 @@ SKEW = 60
 async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
     secret = os.getenv("LLM_HMAC_SECRET")
     headers = conn.headers
-    fields = ("x-timestamp", "x-nonce", "x-signature")
-    if not secret or any(len(headers.getlist(k)) != 1 for k in fields):
+    fields = ("x-timestamp", "x-nonce", "x-signature", "x-user-id")
+    if (
+        "authorization" in headers
+        or not secret
+        or any(len(headers.getlist(k)) != 1 for k in fields)
+    ):
         raise HTTPException(401)
-    timestamp, nonce, signature = (headers[k] for k in fields)
+    timestamp, nonce, signature, owner = (headers[k] for k in fields)
     try:
         valid = (
             timestamp.isascii()
@@ -28,13 +32,14 @@ async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
             and len(timestamp) <= 12
             and abs(time.time() - int(timestamp)) <= SKEW
             and str(UUID(nonce)) == nonce
+            and str(UUID(owner)) == owner
         )
     except ValueError:
         valid = False
     if not valid or not signature.isascii():
         raise HTTPException(401)
     prefix = "\n".join(
-        (method, get_route_path(conn.scope), timestamp, nonce, "")
+        (method, get_route_path(conn.scope), timestamp, nonce, owner, "")
     ).encode()
     expected = hmac.digest(secret.encode(), prefix + body, "sha256").hex()
     if not hmac.compare_digest(expected, signature):
@@ -43,6 +48,7 @@ async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
         redis = conn.app.state.gateway.cache.redis
         if not await redis.set("jee:v1:nonce:" + nonce, "1", nx=True, ex=2 * SKEW + 1):
             raise HTTPException(401)
+        conn.state.owner = UUID(owner)
     except RedisError as exc:
         raise HTTPException(503) from exc
 

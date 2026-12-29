@@ -48,7 +48,6 @@ services:
     environment:
       ENABLE_PRIVATE_ROUTES: "1"
       LLM_HMAC_SECRET: ${LLM_HMAC_SECRET:?}
-      BACKEND_URL: http://backend:3000
       ORCHESTRATION_DSN: postgres://postgres:${POSTGRES_PASSWORD}@orchestration/postgres
       REDIS_URL: redis://redis
       DAILY_LIMIT_NANOS: "1000000000"

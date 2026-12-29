@@ -16,7 +16,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from redis import Redis
-from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
 
 from app import grading, prompts, socket_handler
@@ -48,17 +47,6 @@ def test_contract() -> None:
 
 
 @pytest.fixture(scope="module")
-def postgres() -> Iterator[str]:
-    with PostgresContainer(
-        "postgres:17-alpine", password=uuid4().hex, driver=None
-    ) as pg:
-        dsn = pg.get_connection_url()
-        with psycopg.connect(dsn) as db:
-            db.execute(Path("app/schema.sql").read_text())
-        yield dsn
-
-
-@pytest.fixture(scope="module")
 def redis_url() -> Iterator[str]:
     with RedisContainer("redis:7-alpine") as server:
         yield f"redis://{server.get_container_host_ip()}:{server.get_exposed_port(6379)}"
@@ -68,19 +56,6 @@ def provider(request: httpx.Request) -> httpx.Response:
     if request.headers.get("x-request-id") == "req-42":
         assert request.headers["traceparent"].startswith("00-")
     match request.url.path:
-        case "/v1/auth/me":
-            user = request.headers["authorization"].split()[-1]
-            if user not in (str(OWNER), str(OTHER)):
-                return httpx.Response(401)
-            return httpx.Response(
-                200,
-                json={
-                    "id": user,
-                    "role": "student",
-                    "plan": "free",
-                    "email": "student@example.org",
-                },
-            )
         case "/v1/audio/transcriptions":
             assert b"RIFF" in request.content
             return httpx.Response(200, json={"text": "Explain gravity"})
@@ -101,11 +76,10 @@ def client(
 ) -> Iterator[TestClient]:
     # Workers claim the oldest pending job across all owners.
     with psycopg.connect(postgres) as db:
-        db.execute("TRUNCATE grading")
+        db.execute("TRUNCATE grading CASCADE")
     monkeypatch.setenv("ORCHESTRATION_DSN", postgres)
     monkeypatch.setenv("LLM_HMAC_SECRET", uuid4().hex)
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setenv("BACKEND_URL", "https://backend.invalid")
     monkeypatch.setenv("OPENAI_API_KEY", uuid4().hex)
     monkeypatch.setenv("DAILY_LIMIT_NANOS", "1000000000")
     monkeypatch.setenv("LEDGER_PATH", str(tmp_path / "usage.sqlite"))
@@ -115,13 +89,10 @@ def client(
         transport = httpx.AsyncClient(
             transport=httpx.MockTransport(provider), event_hooks={"request": [outgoing]}
         )
-        service.state.client = transport
         service.state.gateway = Gateway.from_env(transport)
         cache = Cache(redis_url)
         service.state.gateway.cache = cache
-        http.headers.update(
-            {"Authorization": f"Bearer {OWNER}", "Idempotency-Key": uuid4().hex}
-        )
+        http.headers.update({"X-User-ID": str(OWNER), "Idempotency-Key": uuid4().hex})
         http.event_hooks["request"].append(sign)
         yield http
         assert http.portal
@@ -134,7 +105,6 @@ def auth() -> dict[str, object]:
         "type": "auth",
         "version": 2,
         "conversation_id": uuid4().hex,
-        "token": str(OWNER),
     }
 
 
@@ -156,8 +126,8 @@ def test_resume(client: TestClient) -> None:
         assert [ws.receive_json(), ws.receive_json()] == events[1:]
         ws.send_json(turn)
         assert ws.receive_json()["type"] == "duplicate"
-    with client.websocket_connect(WS) as ws:
-        ws.send_json({**login, "token": str(OTHER)})
+    with client.websocket_connect(WS, headers={"X-User-ID": str(OTHER)}) as ws:
+        ws.send_json(login)
         assert ws.receive()["code"] == 1008
 
 
@@ -248,9 +218,7 @@ def test_jobs(client: TestClient, postgres: str) -> None:
     url = f"{JOBS}/{job['id']}"
     assert client.post(JOBS, json=body).json() == job
     assert client.post(JOBS, json={"script": "changed"}).status_code == 409
-    assert (
-        client.get(url, headers={"Authorization": f"Bearer {OTHER}"}).status_code == 404
-    )
+    assert client.get(url, headers={"X-User-ID": str(OTHER)}).status_code == 404
     with psycopg.connect(postgres, autocommit=True) as db:
         with db.transaction():
             db.execute("SELECT id FROM grading FOR UPDATE")
@@ -529,9 +497,7 @@ def test_backend_contract_coverage(client: TestClient) -> None:
             assert error.status_code == 405
             expected = "BAD_REQUEST"
         else:
-            error = client.request(
-                method, url, json=body, headers={"Authorization": ""}
-            )
+            error = client.request(method, url, json=body, headers={"X-User-ID": ""})
             assert error.status_code == 401
             expected = "UNAUTHORIZED"
             if path == chat:
@@ -576,6 +542,13 @@ def test_internal_auth(client: TestClient) -> None:
         pytest.fail("unsigned upgrade accepted")
     req = client.build_request("POST", chat, json={"text": "help"})
     sign(req)
+    for extra in ({"x-user-id": str(OTHER)}, {"authorization": f"Bearer {OTHER}"}):
+        assert (
+            client.post(
+                chat, headers={**req.headers, **extra}, json={"text": "help"}
+            ).status_code
+            == 401
+        )
     assert (
         client.post(chat, headers=req.headers, json={"text": "edit"}).status_code == 401
     )
@@ -585,7 +558,8 @@ def test_internal_auth(client: TestClient) -> None:
 
 def sign(request: httpx.Request) -> None:
     timestamp, nonce = str(int(time.time())), str(uuid4())
-    prefix = f"{request.method}\n{request.url.path}\n{timestamp}\n{nonce}\n".encode()
+    owner = request.headers["x-user-id"]
+    prefix = f"{request.method}\n{request.url.path}\n{timestamp}\n{nonce}\n{owner}\n".encode()
     signature = hmac.digest(
         os.environ["LLM_HMAC_SECRET"].encode(), prefix + request.read(), "sha256"
     ).hex()

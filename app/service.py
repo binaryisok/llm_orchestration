@@ -4,11 +4,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import httpx
 import psycopg
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as HTTPError
@@ -22,28 +21,6 @@ async def connect() -> psycopg.AsyncConnection[tuple[Any, ...]]:
     return await psycopg.AsyncConnection.connect(
         os.environ["ORCHESTRATION_DSN"], autocommit=True, connect_timeout=5
     )
-
-
-async def identity(client: httpx.AsyncClient, authorization: str) -> UUID:
-    if (
-        not authorization.startswith("Bearer ")
-        or not authorization.isascii()
-        or not authorization[7:].isprintable()
-        or not authorization[7:].strip()
-    ):
-        raise HTTPException(401)
-    try:
-        response = await client.get(
-            os.environ["BACKEND_URL"].rstrip("/") + "/v1/auth/me",
-            headers={"Authorization": authorization},
-            timeout=5,
-        )
-        if response.status_code in (401, 403):
-            raise HTTPException(401)
-        response.raise_for_status()
-        return UUID(str(response.json()["id"]))
-    except (ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
-        raise HTTPException(503) from exc
 
 
 def error(request: Request, exc: Exception) -> JSONResponse:
@@ -78,6 +55,7 @@ def error(request: Request, exc: Exception) -> JSONResponse:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from app.grading import worker
+    from app.retention import daily_purge, retention_days
 
     if not app.state.enabled:
         yield
@@ -88,14 +66,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with httpx.AsyncClient(
         timeout=30, event_hooks={"request": [outgoing]}
     ) as client:
-        app.state.client = client
         app.state.gateway = Gateway.from_env(client)
         cache = Cache(os.environ["REDIS_URL"])
         app.state.gateway.cache = cache
         async with asyncio.TaskGroup() as group:
             task = group.create_task(worker(app.state.gateway))
+            retention = group.create_task(daily_purge(retention_days()))
             try:
                 yield
             finally:
                 task.cancel()
+                retention.cancel()
                 await cache.redis.aclose()

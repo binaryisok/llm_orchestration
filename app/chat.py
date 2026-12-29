@@ -8,7 +8,6 @@ from pydantic import Field
 from app.ledger import BudgetExceeded
 from app.pipeline import Frame, Text, generate
 from app.provider import ProviderError
-from app.service import identity
 
 router = APIRouter()
 
@@ -20,7 +19,7 @@ class Chat(Frame):
 @router.post("/internal/v1/chat")
 async def chat(request: Request, body: Chat) -> dict[str, str]:
     state = request.app.state
-    owner = await identity(state.client, request.headers.get("authorization", ""))
+    owner = request.state.owner
     key = uuid4().hex
     turn = Text(type="text", client_message_id=key, text=body.text)
     try:

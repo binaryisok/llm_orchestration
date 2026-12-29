@@ -10,10 +10,6 @@ from app.tracing import outgoing
 
 
 def fixture(req: httpx.Request) -> httpx.Response:
-    if req.url.path == "/v1/auth/me":
-        return httpx.Response(
-            200, json={"id": req.headers["authorization"].split()[-1]}
-        )
     assert req.url.path == "/v1/chat/completions"
     return httpx.Response(
         200,
@@ -22,7 +18,6 @@ def fixture(req: httpx.Request) -> httpx.Response:
 
 
 os.environ.update(
-    BACKEND_URL="https://example.invalid",
     OPENAI_API_KEY=uuid4().hex,
     DAILY_LIMIT_NANOS=str(10**12),
 )

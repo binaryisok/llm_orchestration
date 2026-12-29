@@ -17,10 +17,9 @@ class ContractApp(FastAPI):
         components = spec["components"]
         components["schemas"]["ApiError"] = SPEC["components"]["schemas"]["ApiError"]
         components["securitySchemes"] = {
-            **SPEC["components"]["securitySchemes"],
             **{
                 name: {"type": "apiKey", "in": "header", "name": name}
-                for name in ("X-Signature", "X-Timestamp", "X-Nonce")
+                for name in ("X-Signature", "X-Timestamp", "X-Nonce", "X-User-ID")
             },
         }
         health = SPEC["paths"]["/v1/health"]["get"]
@@ -30,7 +29,7 @@ class ContractApp(FastAPI):
                 for operation in methods.values():
                     operation["security"] = [
                         {
-                            "bearerAuth": [],
+                            "X-User-ID": [],
                             "X-Signature": [],
                             "X-Timestamp": [],
                             "X-Nonce": [],

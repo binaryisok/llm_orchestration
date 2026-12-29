@@ -18,7 +18,6 @@ class Frame(BaseModel):
 class Auth(Frame):
     type: Literal["auth"]
     version: Literal[2]
-    token: str = Field(min_length=1, max_length=8192)
     conversation_id: Key
     last_event_id: int = Field(default=0, ge=0, lt=2**63)
 

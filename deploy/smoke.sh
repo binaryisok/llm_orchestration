@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export IMAGE="${1:-jee-models:latest}" BACKEND_URL=https://example.invalid
+export IMAGE="${1:-jee-models:latest}"
 SMOKE_PASSWORD=$(openssl rand -hex 24)
 export LLM_HMAC_SECRET=$(openssl rand -hex 32)
 export SMOKE_PASSWORD OPENAI_API_KEY="$SMOKE_PASSWORD"
@@ -28,10 +28,11 @@ from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosedError
 
 path = "/internal/v2/tutor"
+owner=str(uuid.uuid4())
 stamp, nonce = str(int(time.time())), str(uuid.uuid4())
-payload = f"GET\n{path}\n{stamp}\n{nonce}\n".encode()
+payload = f"GET\n{path}\n{stamp}\n{nonce}\n{owner}\n".encode()
 signature = hmac.digest(os.environ["LLM_HMAC_SECRET"].encode(), payload, "sha256").hex()
-headers = {"X-Timestamp": stamp, "X-Nonce": nonce, "X-Signature": signature}
+headers = {"X-User-ID": owner, "X-Timestamp": stamp, "X-Nonce": nonce, "X-Signature": signature}
 with connect("ws://localhost:8000"+path, additional_headers=headers) as ws:
     try:
         ws.send("x"*2600001)

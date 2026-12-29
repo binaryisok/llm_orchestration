@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.gateway import Gateway
 from app.ledger import Busy
 from app.prompts import PHASES, examiner
-from app.service import connect, identity
+from app.service import connect
 from app.tracing import current, tracer
 
 router = APIRouter(prefix="/internal/v1/grading")
@@ -36,9 +36,7 @@ async def submit(
     body: Submission,
     idempotency_key: Annotated[str, Header(pattern=r"^[A-Za-z0-9._:-]{1,128}$")],
 ) -> Job:
-    owner = await identity(
-        request.app.state.client, request.headers.get("authorization", "")
-    )
+    owner = request.state.owner
     if len(body.script.encode()) > 8000 or "\x00" in body.script:
         raise HTTPException(400)
     async with await connect() as db:
@@ -64,9 +62,7 @@ async def submit(
 
 @router.get("/{id}", response_model_exclude_none=True)
 async def status(request: Request, id: UUID) -> Job:
-    owner = await identity(
-        request.app.state.client, request.headers.get("authorization", "")
-    )
+    owner = request.state.owner
     async with await connect() as db:
         row = await (
             await db.execute(
