@@ -101,3 +101,9 @@ per prompt exercise the production stream decoder. The aggregate ceiling is
 2,000,000 nanodollars at catalog rates. Replay incurs zero provider spend and
 cannot measure live answer quality. See [load results](docs/load.md) and
 [operations](docs/runbook.md).
+
+## M5 release
+
+Run `make release-check` with Docker Compose. Main publishes the tested image
+to GHCR and smoke tests the digest. See [rollout and rollback](docs/runbook.md)
+and the [changelog](CHANGELOG.md).

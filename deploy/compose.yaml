@@ -1,0 +1,33 @@
+x-service: &service
+  image: ${IMAGE:?set IMAGE to the GHCR release digest}
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  volumes:
+    - ledger:/data
+  environment:
+    ENABLE_PRIVATE_ROUTES: "1"
+    LEDGER_PATH: /data/usage.sqlite
+    BACKEND_URL: ${BACKEND_URL:?}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:?}
+    ORCHESTRATION_DSN: ${ORCHESTRATION_DSN:?}
+    REDIS_URL: ${REDIS_URL:?}
+    DAILY_LIMIT_NANOS: ${DAILY_LIMIT_NANOS:?}
+    USER_CONCURRENCY: ${USER_CONCURRENCY:-2}
+    OTEL_SERVICE_NAME: llm-orchestration
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  healthcheck:
+    test: ["CMD", ".venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/v1/health',timeout=3)"]
+    interval: 5s
+    timeout: 4s
+    retries: 10
+services:
+  tutor-a:
+    <<: *service
+    ports: ["127.0.0.1:${PORT_A:-18080}:8000"]
+  tutor-b:
+    <<: *service
+    ports: ["127.0.0.1:${PORT_B:-18081}:8000"]
+volumes:
+  ledger:
