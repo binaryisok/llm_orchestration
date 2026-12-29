@@ -361,11 +361,42 @@ out of errors. Tests use simulated providers and real Redis and PostgreSQL.
 
 ### Offline evaluation
 
-With dependencies installed, run `uv run --offline --no-sync python -m app.evals --tier plus --report eval-report.json`. Omit both flags for the default tier and the same output path. The fake provider always uses the first configured tutor candidate. The JSON records local rendering and stream decoding latency, fixture token counts and checks for prompt drift, the original expression and the correct result. A failed check exits nonzero after writing the report.
+`python -m app.evals` runs two offline checks and makes no network calls.
 
+**Tutor evaluation harness** ([app/tutor_eval.py](app/tutor_eval.py)). The
+fixed cases in [evals/tutor_cases.json](evals/tutor_cases.json) cover free
+fall, mole concept, the product rule, a standard limit, Newton's second law
+and a prompt-injection attempt. For each case the harness renders the
+reviewed tutor prompt and calls the production adapter (`provider.stream`)
+for the tier's first tutor candidate in models.yaml. An in-process fake
+provider answers with recorded SSE chunks and usage. It rejects any request
+whose endpoint, model, prompt or placeholder credential differs from what the
+tier should send. Real keys are never used: the harness sets the model's key
+variable to `offline-eval` for the run and then restores it.
 
-Run `uv run --locked python -m app.evals` from the repo root. CI gates every
-build on the same offline replay. Review rendered prompts in evals/golden.json
+```sh
+uv run --offline --no-sync python -m app.evals                      # default tier, eval-report.json
+uv run --offline --no-sync python -m app.evals --tier plus --report /tmp/plus.json
+uv run --offline --no-sync python -m app.evals --cases my_cases.json
+```
+
+The JSON report records the tier, model key and name, tutor prompt version
+and, per case, the answer, any adapter error, total and first-token latency
+in milliseconds, input and output tokens, and four rubric checks: answered,
+includes every `must_include` term, contains no `must_not_include` term, and
+stays within `max_output_tokens`. Term matching ignores case. The summary has
+pass and fail counts, p50, p95 and max latency, first-token p50, token totals
+and simulated nanodollars at catalog rates. The run fails if any case fails
+or if the file's `prompt_version` differs from the current tutor prompt.
+In that case the report is still written and the command exits nonzero.
+Latency covers local rendering, the adapter and the fake transport only, so
+use it to catch regressions in this service, not to estimate provider speed.
+To add a case, append an entry with `id`, `input`, `chunks`, `usage` and
+`rubric`. When the tutor prompt version changes, review every case and bump
+`prompt_version` in the file.
+
+**Prompt replay.** Run `uv run --locked python -m app.evals` from the repo root. CI gates every
+build on both checks and uploads eval-report.json as an artifact. Review rendered prompts in evals/golden.json
 against app/prompts.py, update the simulated stream, expected output and usage
 together when intended, and include the diff for review. Two synthetic cases
 per prompt exercise the production stream decoder. The aggregate ceiling is
