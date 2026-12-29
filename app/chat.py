@@ -25,13 +25,15 @@ async def _disconnect(request: Request) -> None:
 
 @router.post("/internal/v1/chat")
 async def chat(request: Request, body: Chat) -> dict[str, str]:
-    state = request.app.state
+    gateway = request.app.state.gateway.for_tier(
+        getattr(request.state, "tier", None), "tutor"
+    )
     owner = request.state.owner
     key = uuid4().hex
     turn = Text(type="text", client_message_id=key, text=body.text)
 
     async def collect() -> str:
-        async with aclosing(generate(state.gateway, str(owner), key, turn)) as stream:
+        async with aclosing(generate(gateway, str(owner), key, turn)) as stream:
             return "".join([part async for _, part in stream])
 
     return {"text": await run_turn(request, collect())}

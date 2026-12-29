@@ -69,7 +69,9 @@ async def voice(request: Request, response: Response) -> VoiceReply:
     turn = Voice(
         type="voice", client_message_id=key, audio=read_audio(await request.body())
     )
-    gateway = request.app.state.gateway
+    gateway = request.app.state.gateway.for_tier(
+        request.state.tier, "tutor", "transcribe", "speak"
+    )
     response.headers["Cache-Control"] = "no-store"
 
     async def collect() -> VoiceReply:

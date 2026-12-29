@@ -1,5 +1,6 @@
 import hmac
 import os
+import re
 import time
 from uuid import UUID
 
@@ -19,9 +20,12 @@ WAV_LIMIT = 1_920_000 + 4096
 async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
     secret = os.getenv("LLM_HMAC_SECRET")
     headers = conn.headers
+    tier = headers.get("x-model-tier")
     fields = ("x-timestamp", "x-nonce", "x-signature", "x-user-id")
     if (
         "authorization" in headers
+        or len(headers.getlist("x-model-tier")) > 1
+        or (tier is not None and not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", tier))
         or not secret
         or any(len(headers.getlist(k)) != 1 for k in fields)
     ):
@@ -43,6 +47,8 @@ async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
     prefix = "\n".join(
         (method, get_route_path(conn.scope), timestamp, nonce, owner, "")
     ).encode()
+    if tier is not None:
+        prefix = f"model-tier-v1\n{tier}\n".encode() + prefix
     expected = hmac.digest(secret.encode(), prefix + body, "sha256").hex()
     if not hmac.compare_digest(expected, signature):
         raise HTTPException(401)
@@ -50,6 +56,7 @@ async def verify(conn: HTTPConnection, method: str, body: bytes) -> None:
         redis = conn.app.state.gateway.cache.redis
         if not await redis.set("jee:v1:nonce:" + nonce, "1", nx=True, ex=2 * SKEW + 1):
             raise HTTPException(401)
+        conn.state.tier = tier
         conn.state.owner = UUID(owner)
     except RedisError as exc:
         raise HTTPException(503) from exc

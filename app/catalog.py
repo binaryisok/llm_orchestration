@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -34,10 +35,40 @@ class Model(BaseModel):
         return str(url)
 
 
+class NoAllowedModel(Exception):
+    """The authenticated tier has no usable candidate for this operation."""
+
+
+class Routing(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    default: Identifier
+    tiers: dict[Identifier, dict[Identifier, list[Identifier]]]
+
+    def select(self, models: dict[str, Model], tier: str | None, route: str) -> Model:
+        policy = self.tiers.get(self.default if tier is None else tier, {})
+        for key in policy.get(route, []):
+            model = models[key]
+            if os.getenv(model.api_key_env, "").strip():
+                return model
+        raise NoAllowedModel
+
+
+def load_config(path: Path = Path("models.yaml")) -> tuple[dict[str, Model], Routing]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise TypeError("invalid catalog")
+    routing = Routing.model_validate(raw.pop("routing", None))
+    models = TypeAdapter(dict[Identifier, Model]).validate_python(raw)
+    if not models or routing.default not in routing.tiers:
+        raise ValueError("missing models or default tier")
+    for policy in routing.tiers.values():
+        for route, keys in policy.items():
+            if route not in ("tutor", "grading", "speak", "transcribe") or any(
+                key not in models for key in keys
+            ):
+                raise ValueError("invalid route or model reference")
+    return models, routing
+
+
 def load_catalog(path: Path = Path("models.yaml")) -> dict[str, Model]:
-    routes = TypeAdapter(dict[Identifier, Model]).validate_python(
-        yaml.safe_load(path.read_text(encoding="utf-8"))
-    )
-    if not routes:
-        raise ValueError("empty model catalog")
-    return routes
+    return load_config(path)[0]

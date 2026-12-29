@@ -41,6 +41,8 @@ def sign(request: httpx.Request) -> None:
     timestamp, nonce = str(int(time.time())), str(uuid4())
     owner = request.headers["x-user-id"]
     prefix = f"{request.method}\n{request.url.path}\n{timestamp}\n{nonce}\n{owner}\n".encode()
+    if tier := request.headers.get("x-model-tier"):
+        prefix = f"model-tier-v1\n{tier}\n".encode() + prefix
     signature = hmac.digest(
         os.environ["LLM_HMAC_SECRET"].encode(), prefix + request.read(), "sha256"
     ).hex()

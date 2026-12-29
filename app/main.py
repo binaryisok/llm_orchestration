@@ -5,6 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 
 from app import chat, grading, health, metrics, socket_handler, usage, voice_http
+from app.catalog import NoAllowedModel
 from app.contract import ContractApp
 from app.drain import Admission, Drain
 from app.internal import InternalAuth
@@ -21,7 +22,13 @@ def create_app(enabled: bool = False) -> FastAPI:
     app.add_middleware(Admission, drain=app.state.drain)
     app.add_middleware(Tracing)
     app.state.enabled = enabled
-    for cls in (HTTPException, RequestValidationError, BudgetExceeded, Exception):
+    for cls in (
+        HTTPException,
+        RequestValidationError,
+        BudgetExceeded,
+        NoAllowedModel,
+        Exception,
+    ):
         app.add_exception_handler(cls, error)
     app.include_router(health.router)
     app.include_router(metrics.router)

@@ -29,6 +29,13 @@ def test_invalid_catalog(tmp_path: Path, field: str, value: object) -> None:
     route = load_catalog()["tutor"].model_dump()
     route[field] = value
     path = tmp_path / "models.yaml"
-    path.write_text(yaml.safe_dump({"tutor": route}))
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "tutor": route,
+                "routing": {"default": "free", "tiers": {"free": {"tutor": ["tutor"]}}},
+            }
+        )
+    )
     with pytest.raises(ValueError):
         load_catalog(path)

@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as HTTPError
 
 from app.cache import Cache
+from app.catalog import NoAllowedModel
 from app.gateway import Gateway
 from app.ledger import BudgetExceeded
 from app.tracing import outgoing
@@ -26,6 +27,16 @@ async def connect() -> psycopg.AsyncConnection[tuple[Any, ...]]:
 
 
 def error(request: Request, exc: Exception) -> JSONResponse:
+    if isinstance(exc, NoAllowedModel):
+        return JSONResponse(
+            {
+                "code": "no_allowed_model",
+                "message": "No allowed model available for this account tier",
+                "details": {},
+                "request_id": request.state.request_id,
+            },
+            403,
+        )
     if isinstance(exc, BudgetExceeded):
         return JSONResponse(
             {

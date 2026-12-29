@@ -4,12 +4,13 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import AbstractContextManager, aclosing, contextmanager
+from copy import copy
 
 import httpx
 
 from app import provider
 from app.cache import Cache
-from app.catalog import load_catalog
+from app.catalog import load_config
 from app.ledger import Ledger, MinuteUsage
 from app.metrics import provider_errors
 from app.transport import credentials
@@ -27,8 +28,16 @@ class Gateway:
             raise ValueError("USER_CONCURRENCY")
         self._client = client
         self._ledger = ledger
-        self._models = load_catalog()
+        self._models, self.routing = load_config()
         self.audio = Audio(client, ledger, self._models)
+
+    def for_tier(self, tier: str | None, *routes: str) -> "Gateway":
+        scoped = copy(self)
+        scoped._models = {
+            route: self.routing.select(self._models, tier, route) for route in routes
+        }
+        scoped.audio = Audio(self._client, self._ledger, scoped._models)
+        return scoped
 
     def usage(self, user: str) -> MinuteUsage:
         return self._ledger.usage(user)

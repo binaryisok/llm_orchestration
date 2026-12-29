@@ -9,6 +9,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from psycopg.types.json import Jsonb
 
+from app.catalog import NoAllowedModel
 from app.ledger import BudgetExceeded, Busy
 from app.pipeline import (
     Auth,
@@ -148,14 +149,20 @@ class Session:
         owner, conversation = self.scope
         key = hashlib.sha256(f"{owner}/{conversation}/{message}".encode()).hexdigest()
         try:
+            routes = (
+                ("tutor", "transcribe", "speak")
+                if isinstance(turn, Voice)
+                else ("tutor",)
+            )
+            gateway = self.ws.app.state.gateway.for_tier(self.ws.state.tier, *routes)
             async with (
                 asyncio.timeout(180),
-                aclosing(
-                    generate(self.ws.app.state.gateway, str(owner), key, turn)
-                ) as stream,
+                aclosing(generate(gateway, str(owner), key, turn)) as stream,
             ):
                 async for kind, data in stream:
                     await self.emit(message, kind, data)
+        except NoAllowedModel:
+            await self.emit(message, "error", "no_allowed_model")
         except ProviderError as exc:
             await self.emit(message, "error", exc.code)
         except TimeoutError:

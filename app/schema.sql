@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS grading (
  outputs jsonb NOT NULL DEFAULT '{}', created timestamptz DEFAULT now(),
  UNIQUE(owner_id,idem)
 );
+ALTER TABLE grading ADD COLUMN IF NOT EXISTS model_tier text;
 CREATE INDEX IF NOT EXISTS grading_pending ON grading(created)
  WHERE status IN ('queued','running');
 CREATE TABLE IF NOT EXISTS turns (

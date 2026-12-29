@@ -15,6 +15,8 @@ SPEC = json.loads(
 
 class ContractApp(FastAPI):
     def openapi(self) -> dict[str, Any]:
+        if self.openapi_schema is not None:
+            return self.openapi_schema
         spec = super().openapi()
         components = spec["components"]
         components["schemas"]["ApiError"] = SPEC["components"]["schemas"]["ApiError"]
@@ -28,7 +30,7 @@ class ContractApp(FastAPI):
         spec["paths"]["/v1/health"]["get"] = health
         for path, methods in spec["paths"].items():
             if path.startswith("/internal/"):
-                for operation in methods.values():
+                for method, operation in methods.items():
                     operation["security"] = [
                         {
                             "X-User-ID": [],
@@ -43,6 +45,20 @@ class ContractApp(FastAPI):
                     codes = {503: ERROR_CODES[503]}
                     if path in ("/internal/v1/chat", "/internal/v1/voice"):
                         codes.update({429: "rate_limited", **ERROR_CODES})
+                    if method == "post":
+                        operation.setdefault("parameters", []).append(
+                            {
+                                "in": "header",
+                                "name": "X-Model-Tier",
+                                "required": False,
+                                "schema": {
+                                    "type": "string",
+                                    "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                                },
+                                "description": "Account tier covered by the versioned tier signature",
+                            }
+                        )
+                        codes[403] = "no_allowed_model"
                     for status, code in codes.items():
                         body = {
                             **schema,

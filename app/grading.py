@@ -38,22 +38,35 @@ async def submit(
     idempotency_key: Annotated[str, Header(pattern=r"^[A-Za-z0-9._:-]{1,128}$")],
 ) -> Job:
     owner = request.state.owner
+    gateway: Gateway = request.app.state.gateway
+    tier = (
+        request.state.tier
+        if request.state.tier is not None
+        else gateway.routing.default
+    )
+    gateway.for_tier(tier, "grading")
     if len(body.script.encode()) > 8000 or "\x00" in body.script:
         raise HTTPException(400)
     async with await connect() as db:
         row = await (
             await db.execute(
-                """INSERT INTO grading(id,owner_id,idem,script) VALUES (%s,%s,%s,%s)
+                """INSERT INTO grading(id,owner_id,idem,script,model_tier) VALUES (%s,%s,%s,%s,%s)
         ON CONFLICT(owner_id,idem) DO NOTHING
         RETURNING id,status,outputs->>'verify'""",
-                (uuid4(), owner, idempotency_key, body.script),
+                (uuid4(), owner, idempotency_key, body.script, tier),
             )
         ).fetchone()
         if not row:
             row = await (
                 await db.execute(
-                    "SELECT id,status,outputs->>'verify' FROM grading WHERE owner_id=%s AND idem=%s AND script=%s",
-                    (owner, idempotency_key, body.script),
+                    "SELECT id,status,outputs->>'verify' FROM grading WHERE owner_id=%s AND idem=%s AND script=%s AND COALESCE(model_tier,%s)=%s",
+                    (
+                        owner,
+                        idempotency_key,
+                        body.script,
+                        gateway.routing.default,
+                        tier,
+                    ),
                 )
             ).fetchone()
         if not row:
@@ -80,12 +93,12 @@ async def step(gateway: Gateway) -> bool:
     # One row lock per phase. A lost connection rolls back only this step.
     async with await connect() as db, db.transaction():
         row = await (
-            await db.execute("""SELECT id,owner_id,script,outputs FROM grading
+            await db.execute("""SELECT id,owner_id,script,outputs,model_tier FROM grading
          WHERE status IN ('queued','running') ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 1""")
         ).fetchone()
         if not row:
             return False
-        job, owner, script, outputs = row
+        job, owner, script, outputs, tier = row
         phase = next(p for p in PHASES if p not in outputs)
         prompt = examiner(phase, script, outputs)
         token = current.set(str(job))
@@ -101,7 +114,7 @@ async def step(gateway: Gateway) -> bool:
                 async with (
                     asyncio.timeout(120),
                     aclosing(
-                        gateway.admitted_stream(
+                        gateway.for_tier(tier, "grading").admitted_stream(
                             user_id=str(owner),
                             request_id=f"grade:{job}:{phase}",
                             route="grading",
