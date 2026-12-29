@@ -1,0 +1,55 @@
+services:
+  accounts: &postgres
+    image: postgres:18-alpine
+    environment: [POSTGRES_PASSWORD]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      retries: 30
+  orchestration: *postgres
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:e8f093ed06f689c29bc6eb714971b0ccbf9134b564a8dea129df3d7acfad55ab
+    environment: [MINIO_ROOT_USER, MINIO_ROOT_PASSWORD]
+    command: ["server", "/data"]
+    tmpfs: ["/data:mode=1777"]
+  backend:
+    build: ${BACKEND_DIR}
+    depends_on:
+      accounts: {condition: service_healthy}
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      LLM_HMAC_SECRET: ${LLM_HMAC_SECRET}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@accounts/postgres
+      LLM_URL: http://llm:8000
+  provider:
+    image: ${COMPOSE_PROJECT_NAME}-llm
+    pull_policy: never
+    volumes:
+      - ./provider.py:/srv/provider.py:ro
+      - ${STACK_TMP}/cert:/cert:ro
+      - ${STACK_TMP}/key:/key:ro
+    command: [".venv/bin/uvicorn", "provider:app", "--host", "0.0.0.0", "--port", "8443", "--ssl-certfile", "/cert", "--ssl-keyfile", "/key"]
+  llm:
+    build: ../..
+    image: ${COMPOSE_PROJECT_NAME}-llm
+    depends_on:
+      orchestration: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    volumes:
+      - ${STACK_TMP}/models.yaml:/srv/models.yaml:ro
+      - ${STACK_TMP}/cert:/cert:ro
+      - ./session.py:/session.py:ro
+    environment:
+      ENABLE_PRIVATE_ROUTES: "1"
+      BACKEND_URL: http://backend:3000
+      ORCHESTRATION_DSN: postgres://postgres:${POSTGRES_PASSWORD}@orchestration/postgres
+      REDIS_URL: redis://redis
+      DAILY_LIMIT_NANOS: "1000000000"
+      LEDGER_PATH: /data/ledger.sqlite
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      SSL_CERT_FILE: /cert

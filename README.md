@@ -107,3 +107,18 @@ cannot measure live answer quality. See [load results](docs/load.md) and
 Run `make release-check` with Docker Compose. Main publishes the tested image
 to GHCR and smoke tests the digest. See [rollout and rollback](docs/runbook.md)
 and the [changelog](CHANGELOG.md).
+
+## Headless stack test
+
+Run `scripts/e2e-stack.sh` with Docker Compose v2+, Bash, Git, OpenSSL and
+GNU timeout. Set BACKEND_DIR to an existing website_backend checkout to
+override the fresh default-branch clone. The nightly workflow runs at
+03:23 UTC and also supports manual dispatch.
+
+The runner builds both services, starts separate PostgreSQL instances,
+Redis and MinIO, generates temporary credentials and runs a client inside
+the orchestration container. A local HTTPS provider streams deterministic
+SSE through the production model adapter. No paid API key is needed.
+The runner removes its containers and volumes on exit. See
+[backend findings](docs/integration-findings.md) for the public interrupt
+and tracing limitations covered by the private socket checks.
