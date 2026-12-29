@@ -3,3 +3,4 @@
 !app/*.py
 !pyproject.toml
 !uv.lock
+!models.yaml

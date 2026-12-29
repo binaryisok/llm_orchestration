@@ -10,3 +10,7 @@ Use Python 3.12 and uv. Run `make check` to install locked dependencies
 and run lint, formatting, strict type checks and tests. Start locally with
 `uv run uvicorn app.main:app`. GET /health returns `{"status":"ok"}`.
 Run `make smoke` with Docker to build and probe the production image.
+
+Model routes and per-token rates in USD nanodollars live in models.yaml.
+Supply the named environment variable at runtime. Provider tests use mock
+HTTP transports. Review rates against the provider before deployment.

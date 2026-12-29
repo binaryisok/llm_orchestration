@@ -1,0 +1,10 @@
+# Per-token USD nanodollars, using uncached standard text rates.
+# https://developers.openai.com/api/docs/models/gpt-5.4-mini
+tutor:
+  name: gpt-5.4-mini
+  endpoint: https://api.openai.com/v1/chat/completions
+  api_key_env: OPENAI_API_KEY
+  max_input_tokens: 8192
+  max_output_tokens: 2048
+  input_nanos: 750
+  output_nanos: 4500
