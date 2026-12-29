@@ -6,6 +6,8 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from app.transport import ERROR_CODES
+
 SPEC = json.loads(
     Path(__file__).with_name("contracts").joinpath("openapi.json").read_text()
 )
@@ -36,26 +38,26 @@ class ContractApp(FastAPI):
                         }
                     ]
                     responses = operation["responses"]
+                    schema = components["schemas"]["ApiError"]
+                    # Nonce verification can fail with 503 on any private route.
+                    codes = {503: ERROR_CODES[503]}
                     if path == "/internal/v1/chat":
-                        schema = components["schemas"]["ApiError"]
-                        responses["429"] = {
-                            "description": "Account limit reached",
-                            "headers": {
-                                "Retry-After": {
-                                    "schema": {"type": "integer", "minimum": 1}
-                                }
+                        codes.update({429: "rate_limited", **ERROR_CODES})
+                    for status, code in codes.items():
+                        body = {
+                            **schema,
+                            "properties": {
+                                **schema["properties"],
+                                "code": {"const": code},
                             },
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        **schema,
-                                        "properties": {
-                                            **schema["properties"],
-                                            "code": {"const": "rate_limited"},
-                                        },
-                                    }
-                                }
-                            },
+                        }
+                        responses[str(status)] = {
+                            "description": code.replace("_", " ").capitalize(),
+                            "content": {"application/json": {"schema": body}},
+                        }
+                    if 429 in codes:
+                        responses["429"]["headers"] = {
+                            "Retry-After": {"schema": {"type": "integer", "minimum": 1}}
                         }
                     responses.pop("422", None)
                     for key in ("4XX", "5XX"):

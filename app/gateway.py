@@ -11,6 +11,7 @@ from app import provider
 from app.cache import Cache
 from app.catalog import load_catalog
 from app.ledger import Ledger
+from app.transport import credentials
 from app.voice import Audio
 
 
@@ -65,8 +66,7 @@ class Gateway:
         """Caller holds a slot across the entire turn, including nested audio."""
         model = self._models[route]
         provider.validate_prompt(model, prompt)
-        if not os.environ.get(model.api_key_env, "").strip():
-            raise provider.ProviderError("missing provider credential")
+        credentials(model)
         maximum = (
             model.max_input_tokens * model.input_nanos
             + model.max_output_tokens * model.output_nanos

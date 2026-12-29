@@ -3,7 +3,7 @@
 
 1. Implemented shared per-account minute budgets and HTTP 429 retry hints.
 2. Implemented one 4 KiB setup frame, 2,600,000-byte messages and shared socket slots.
-3. Pending provider timeout, retry and error handling.
+3. Implemented explicit provider timeouts, jittered pre-acceptance retries and mapped errors for text and audio.
 4. Pending operator documentation and final verification.
 
 ## M3 scope update

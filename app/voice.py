@@ -1,7 +1,6 @@
 import asyncio
 import base64
 import io
-import os
 import wave
 from collections.abc import AsyncGenerator
 
@@ -9,6 +8,7 @@ import httpx
 
 from app.catalog import Model
 from app.ledger import Ledger
+from app.transport import ProviderError, call, credentials
 
 
 class Audio:
@@ -24,7 +24,7 @@ class Audio:
     ) -> dict[str, str]:
         if not 0 < units <= model.max_input_tokens:
             raise ValueError
-        headers = {"Authorization": "Bearer " + os.environ[model.api_key_env]}
+        headers = credentials(model)
         await asyncio.to_thread(
             self.ledger.reserve, user, key, model.name, units * model.input_nanos
         )
@@ -41,20 +41,21 @@ class Audio:
             wav.setparams((1, 2, 16000, 0, "NONE", ""))
             wav.writeframes(pcm)
         headers = await self.reserve(model, user, key, seconds)
-        response = await self.client.post(
-            model.endpoint,
+        async with call(
+            self.client,
+            model,
             headers=headers,
             data={"model": model.name},
             files={"file": ("audio.wav", buf.getvalue(), "audio/wav")},
-        )
-        response.raise_for_status()
-        text = response.json()["text"]
+        ) as response:
+            await response.aread()
+            text = response.json()["text"]
         if (
             not isinstance(text, str)
             or not text.strip()
             or len(text.encode()) > model.max_output_tokens
         ):
-            raise ValueError
+            raise ProviderError("invalid audio provider output")
         await asyncio.to_thread(
             self.ledger.settle, key, seconds, 0, seconds * model.input_nanos
         )
@@ -64,9 +65,9 @@ class Audio:
         model = self.models["speak"]
         headers = await self.reserve(model, user, key, len(text))
         total = 0
-        async with self.client.stream(
-            "POST",
-            model.endpoint,
+        async with call(
+            self.client,
+            model,
             headers=headers,
             json={
                 "model": model.name,
@@ -75,14 +76,13 @@ class Audio:
                 "response_format": "pcm",
             },
         ) as response:
-            response.raise_for_status()
             async for chunk in response.aiter_bytes(16384):
                 total += len(chunk)
                 if total > model.max_output_tokens or len(chunk) % 2:
                     raise ValueError
                 yield base64.b64encode(chunk).decode()
         if not total:
-            raise ValueError
+            raise ProviderError("invalid audio provider output")
         await asyncio.to_thread(
             self.ledger.settle, key, len(text), 0, len(text) * model.input_nanos
         )

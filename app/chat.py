@@ -29,5 +29,7 @@ async def chat(request: Request, body: Chat) -> dict[str, str]:
             return {"text": "".join([part async for _, part in stream])}
     except ValueError as exc:
         raise HTTPException(400) from exc
-    except (ProviderError, TimeoutError) as exc:
-        raise HTTPException(503) from exc
+    except ProviderError as exc:
+        raise HTTPException(exc.status) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504) from exc

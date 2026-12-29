@@ -22,6 +22,7 @@ from app.pipeline import (
     incoming,
 )
 from app.service import connect
+from app.transport import ProviderError
 
 router = APIRouter()
 HEARTBEAT = 20
@@ -148,6 +149,10 @@ class Session:
             ):
                 async for kind, data in stream:
                     await self.emit(message, kind, data)
+        except ProviderError as exc:
+            await self.emit(message, "error", exc.code)
+        except TimeoutError:
+            await self.emit(message, "error", "upstream_timeout")
         except BudgetExceeded:
             await self.emit(message, "error", "rate_limited")
         except asyncio.CancelledError:

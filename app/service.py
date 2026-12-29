@@ -16,6 +16,7 @@ from app.cache import Cache
 from app.gateway import Gateway
 from app.ledger import BudgetExceeded
 from app.tracing import outgoing
+from app.transport import ERROR_CODES
 
 
 async def connect() -> psycopg.AsyncConnection[tuple[Any, ...]]:
@@ -47,6 +48,7 @@ def error(request: Request, exc: Exception) -> JSONResponse:
         else 500
     )
     code = {
+        **ERROR_CODES,
         400: "BAD_REQUEST",
         401: "UNAUTHORIZED",
         404: "NOT_FOUND",

@@ -1,7 +1,5 @@
 """Internal OpenAI-compatible text adapter. Call through the budget gateway."""
 
-import asyncio
-import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 
@@ -9,10 +7,9 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.catalog import Model
+from app.transport import ProviderError, call, credentials
 
-
-class ProviderError(Exception):
-    """Safe to surface internally without provider payloads or credentials."""
+__all__ = ["ProviderError", "Usage", "decode", "stream", "validate_prompt"]
 
 
 @dataclass(frozen=True)
@@ -81,9 +78,6 @@ async def stream(
     client: httpx.AsyncClient, model: Model, prompt: str
 ) -> AsyncGenerator[str | Usage, None]:
     validate_prompt(model, prompt)
-    key = os.environ.get(model.api_key_env, "").strip()
-    if not key:
-        raise ProviderError("missing provider credential")
     body = {
         "model": model.name,
         "messages": [{"role": "user", "content": prompt}],
@@ -91,32 +85,6 @@ async def stream(
         "stream_options": {"include_usage": True},
         "max_completion_tokens": model.max_output_tokens,
     }
-    for attempt in range(3):
-        if attempt:
-            await asyncio.sleep(0.1 * 2 ** (attempt - 1))
-        connected = False
-        try:
-            async with client.stream(
-                "POST",
-                model.endpoint,
-                json=body,
-                follow_redirects=False,
-                headers={"Authorization": f"Bearer {key}"},
-                timeout=30,
-            ) as response:
-                connected = True
-                if response.status_code in {408, 429, 500, 502, 503, 504}:
-                    continue
-                if response.status_code != 200:
-                    raise ProviderError(
-                        f"provider returned HTTP {response.status_code}"
-                    )
-                async for event in decode(response, model):
-                    yield event
-                return
-        except (httpx.ConnectError, httpx.ConnectTimeout):
-            if connected:
-                raise ProviderError("provider stream interrupted") from None
-        except (httpx.HTTPError, ValueError):
-            raise ProviderError("invalid or interrupted provider stream") from None
-    raise ProviderError("provider retries exhausted")
+    async with call(client, model, json=body, headers=credentials(model)) as response:
+        async for event in decode(response, model):
+            yield event
